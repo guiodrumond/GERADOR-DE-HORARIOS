@@ -63,11 +63,11 @@ CAMADAS = {
     "PLANEJAMENTO_INDIVIDUAL": True,
     "ATIVIDADES_AVULSAS": True,
     "MAX_DIAS": True,
-    "MAX_DIAS_FLEXIVEL": False,   # True = excesso vira penalidade | False = limite rígido
+    "MAX_DIAS_FLEXIVEL": True,   # True = excesso vira penalidade | False = limite rígido
 
     # Objetivos
-    "OBJ_COMPACTACAO_AREAS": False,
-    "OBJ_COMPACTACAO_PROFESSORES": False,
+    "OBJ_COMPACTACAO_AREAS": True,
+    "OBJ_COMPACTACAO_PROFESSORES": True,
 }
 
 # None = usa o tempo da planilha. Ex.: 600 para testes de 10 minutos.
