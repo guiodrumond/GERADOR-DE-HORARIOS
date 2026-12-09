@@ -1,136 +1,218 @@
 import logging
+from collections import defaultdict
+
 
 class TeacherCompactnessObjective:
-    def __init__(self, model, variables, base, regras, objective_builder):
+    """
+    COMPACTAÇÃO DO HORÁRIO DOS PROFESSORES
+
+    1. Penaliza JANELAS reais: slot vazio entre a primeira e a última ocupação do dia.
+       Ocupação = aula, reunião coletiva (só convocados) ou planejamento individual.
+       Assim o solver é incentivado a cobrir janelas com planejamento individual.
+    2. Penaliza PLANEJAMENTO ISOLADO: slot de planejamento sem outro planejamento
+       colado no mesmo dia. Incentiva pares de planejamento.
+
+    Prioridade: cobrir janela vale mais que agrupar.
+    Uma janela de 1 aula coberta por planejamento isolado custa PESO_PLAN_ISOLADO,
+    deixar a janela custa PESO_JANELA. Como PESO_JANELA > PESO_PLAN_ISOLADO, o solver cobre.
+    """
+
+    PESO_JANELA = 100
+    PESO_PLAN_ISOLADO = 30
+
+    INVALIDOS = {"", "NONE", "NAN", "A DEFINIR"}
+
+    def __init__(
+        self,
+        model,
+        variables,
+        base,
+        regras,
+        objective_builder,
+        reuniao_vars=None,
+        plan_ind_vars=None,
+    ):
         self.model = model
         self.variables = variables
         self.base = base
         self.regras = regras
         self.objective_builder = objective_builder
-        self.mapa_professores = self._criar_mapa_professores()
+        self.reuniao_vars = reuniao_vars or {}
+        self.plan_ind_vars = plan_ind_vars or {}
 
-    def _criar_mapa_professores(self):
-        mapa = {}
-        for atribuicao in self.base.atribuicoes:
-            chave = (atribuicao.turma, atribuicao.especialidade)
-            if chave not in mapa:
-                mapa[chave] = []
-            if atribuicao.professor:
-                p_limpo = str(atribuicao.professor).strip().upper()
-                if p_limpo not in ["NONE", "NAN", "", "A DEFINIR"]:
-                    mapa[chave].append(p_limpo)
+    # ==================================================
+    # APOIO
+    # ==================================================
+    def _norm(self, valor):
+        return "" if valor is None else str(valor).strip().upper()
+
+    def _slot(self, dia, aula):
+        return f"{self._norm(dia)}_{int(float(aula))}"
+
+    def _clean_slot(self, slot_str):
+        try:
+            d, a = str(slot_str).split("_")
+            return self._slot(d, a)
+        except (ValueError, TypeError):
+            return self._norm(slot_str)
+
+    def _grade(self):
+        """ {DIA: [aulas em ordem]} """
+        grade = defaultdict(set)
+        for s in self.base.slots:
+            grade[self._norm(s.dia)].add(int(float(s.aula)))
+        return {dia: sorted(aulas) for dia, aulas in grade.items()}
+
+    # ==================================================
+    # MAPA EXATO (TURMA, COMPONENTE) -> PROFESSORES
+    # ==================================================
+    def _mapa_professores(self):
+        mapa = defaultdict(set)
+        for atr in self.base.atribuicoes:
+            prof = self._norm(atr.professor)
+            if prof in self.INVALIDOS:
+                continue
+            mapa[(self._norm(atr.turma), self._norm(atr.especialidade))].add(prof)
         return mapa
 
-    def _professores_do_bloco(self, bloco):
-        professores = set()
-        for componente in bloco.componentes:
-            chave = (bloco.turma, componente)
-            for p in self.mapa_professores.get(chave, []):
-                professores.add(p)
-        return professores
+    def _profs_do_bloco(self, bloco, mapa):
+        profs = set()
+        prof_direto = self._norm(getattr(bloco, "professor", None))
+        if prof_direto and prof_direto not in self.INVALIDOS:
+            profs.add(prof_direto)
 
+        componentes = getattr(bloco, "componentes", []) or []
+        if not isinstance(componentes, (list, tuple, set)):
+            componentes = [componentes]
+
+        for turma in str(bloco.turma).split("+"):
+            for comp in componentes:
+                profs |= mapa.get((self._norm(turma), self._norm(comp)), set())
+        return profs
+
+    # ==================================================
+    # OCUPAÇÃO
+    # ==================================================
+    def _ocupacao(self):
+        """ {PROF: {"SEG_1": [vars que ocupam o professor nesse slot]}} """
+        ocupacao = defaultdict(lambda: defaultdict(list))
+
+        # Aulas (projeta o bloco pelo tamanho)
+        mapa = self._mapa_professores()
+        for bloco in self.base.blocos:
+            profs = self._profs_do_bloco(bloco, mapa)
+            if not profs:
+                continue
+            tamanho = int(bloco.tamanho)
+            for slot_inicio_id, var_bloco in self.variables.get(bloco.id, {}).items():
+                dia, aula = self._clean_slot(slot_inicio_id).split("_")
+                for offset in range(tamanho):
+                    slot_id = self._slot(dia, int(aula) + offset)
+                    for p in profs:
+                        ocupacao[p][slot_id].append(var_bloco)
+
+        # Reuniões coletivas (já são slot a slot)
+        if self.reuniao_vars:
+            from src.domain.matchers import PlanejamentoMatcher
+            matcher = PlanejamentoMatcher(self.base)
+            planos = {p.nome: p for p in getattr(self.base, "planejamentos", []) or []}
+            for nome_plan, slots_dict in self.reuniao_vars.items():
+                plan = planos.get(nome_plan)
+                if not plan:
+                    continue
+                for p in {self._norm(x) for x in matcher.filtrar_professores(plan)}:
+                    if p in self.INVALIDOS:
+                        continue
+                    for slot_id, var_plan in slots_dict.items():
+                        ocupacao[p][self._clean_slot(slot_id)].append(var_plan)
+
+        # Planejamento individual
+        for prof, slots_dict in self.plan_ind_vars.items():
+            p = self._norm(prof)
+            for slot_id, var_pi in slots_dict.items():
+                ocupacao[p][self._clean_slot(slot_id)].append(var_pi)
+
+        return ocupacao
+
+    # ==================================================
+    # BUILD
+    # ==================================================
     def build(self):
         logging.info("Construindo objetivo de compactação de horários para professores...")
-        
-        # Mapeia quais blocos afetam cada professor por dia e aula
-        # Estrutura: prof_dias[professor][dia][aula] = [lista de variáveis booleanas que dão aula neste slot]
-        prof_slots = {}
 
-        for prof in self._obter_todos_professores():
-            prof_slots[prof] = {}
-            for slot in self.base.slots:
-                dia = str(slot.dia).strip().upper()
-                aula = int(slot.aula)
-                if dia not in prof_slots[prof]:
-                    prof_slots[prof][dia] = {}
-                prof_slots[prof][dia][aula] = []
+        grade = self._grade()
+        ocupacao = self._ocupacao()
 
-        # Preenche o mapa com as variáveis dos blocos
-        for bloco in self.base.blocos:
-            profs_bloco = self._professores_do_bloco(bloco)
-            for p in profs_bloco:
-                if p not in prof_slots:
-                    continue
-                for slot_inicio_id, var_bloco in self.variables.get(bloco.id, {}).items():
-                    dia_inicio, aula_inicio = slot_inicio_id.split("_")
-                    dia_inicio = dia_inicio.strip().upper()
-                    aula_inicio = int(aula_inicio)
-                    
-                    # Vê quais aulas esse bloco ocupa
-                    for offset in range(bloco.tamanho):
-                        aula_alvo = aula_inicio + offset
-                        if dia_inicio in prof_slots[p] and aula_alvo in prof_slots[p][dia_inicio]:
-                            prof_slots[p][dia_inicio][aula_alvo].append(var_bloco)
-
-        # Agora criamos as variáveis auxiliares de penalidade ou premiação por continuidade.
-        # Estratégia elegante: Para cada dia, premiamos blocos adjacentes (aula N e aula N+1 com aula do mesmo professor).
-        # Isso incentiva o solver a colar as aulas juntas (eliminando janelas no meio).
-        
-        dias_disponiveis = sorted(list({str(s.dia).strip().upper() for s in self.base.slots}))
-        aulas_disponiveis = sorted(list({int(s.aula) for s in self.base.slots}))
-        
-        peso_compactacao = 10  # Peso configurável para premiar aulas encostadas
-
-        termos_compactacao = []
-
-        for prof, dias_dict in prof_slots.items():
-            for dia in dias_disponiveis:
-                aulas_do_dia = sorted(list(dias_dict.get(dia, {}).keys()))
-                if len(aulas_do_dia) < 2:
-                    continue
-                
-                # Para cada par de aulas consecutivas no dia (ex: aula 1 e 2, 2 e 3...)
-                for i in range(len(aulas_do_dia) - 1):
-                    a1 = aulas_do_dia[i]
-                    a2 = aulas_do_dia[i+1]
-                    
-                    # Se forem aulas estritamente consecutivas (ex: 1 e 2)
-                    if a2 == a1 + 1:
-                        vars_a1 = dias_dict[dia][a1]
-                        vars_a2 = dias_dict[dia][a2]
-                        
-                        if vars_a1 and vars_a2:
-                            # Criamos uma variável booleana auxiliar de correlação: 
-                            # Se o professor tiver aula em a1 E em a2, ganha pontos de continuidade.
-                            # Para simplificar no OR-Tools sem explodir variáveis binárias extras, 
-                            # podemos somar a presença ou usar produto lógico linearizado.
-                            # Uma forma leve e robusta: somar as presenças. Se houver aula em ambas, o somatório é maior.
-                            pass
-        
-        # Abordagem direta e limpa com o ObjectiveBuilder existente:
-        # Penalizar buracos vazios entre a primeira e a última aula do dia do professor.
-        # Para cada dia, criamos variáveis que indicam se o professor está ocioso em um slot entre sua 1ª e última aula.
-        
-        for prof, dias_dict in prof_slots.items():
-            for dia in dias_disponiveis:
-                aulas_do_dia = sorted(list(dias_dict.get(dia, {}).keys()))
-                if len(aulas_do_dia) <= 2:
-                    continue
-                
-                # Para cada slot intermediário, criamos uma penalidade se ele estiver vazio 
-                # enquanto há aulas antes e depois dele.
-                for i in range(1, len(aulas_do_dia) - 1):
-                    aula_meio = aulas_do_dia[i]
-                    vars_meio = dias_dict[dia][aula_meio]
-                    
-                    if not vars_meio:
+        termos_janela = 0
+        for prof, slots_prof in ocupacao.items():
+            for dia, aulas in grade.items():
+                # occ[i] = 1 se o professor está ocupado na aula i do dia (None = nunca ocupado)
+                occ = []
+                for aula in aulas:
+                    vars_slot = slots_prof.get(self._slot(dia, aula), [])
+                    if not vars_slot:
+                        occ.append(None)
                         continue
-                    
-                    # Se o slot do meio NÃO tem aula alocada (sua soma é 0), mas há aulas no dia, 
-                    # criamos uma penalidade leve para desencorajar janelas.
-                    # Como o ObjectiveBuilder aceita expressões lineares:
-                    # Queremos MAXIMIZAR a presença nas aulas do meio quando o dia for ativo.
+                    v = self.model.NewBoolVar(f"occ_{prof}_{dia}_{aula}")
+                    self.model.AddMaxEquality(v, vars_slot)
+                    occ.append(v)
+
+                # Janela na posição i: vazio, com ocupação antes e depois
+                for i in range(1, len(aulas) - 1):
+                    antes = [v for v in occ[:i] if v is not None]
+                    depois = [v for v in occ[i + 1:] if v is not None]
+                    if not antes or not depois:
+                        continue
+
+                    tem_antes = self.model.NewBoolVar(f"antes_{prof}_{dia}_{aulas[i]}")
+                    self.model.AddMaxEquality(tem_antes, antes)
+                    tem_depois = self.model.NewBoolVar(f"depois_{prof}_{dia}_{aulas[i]}")
+                    self.model.AddMaxEquality(tem_depois, depois)
+
+                    janela = self.model.NewBoolVar(f"janela_{prof}_{dia}_{aulas[i]}")
+                    if occ[i] is None:
+                        self.model.Add(janela >= tem_antes + tem_depois - 1)
+                    else:
+                        self.model.Add(janela >= tem_antes + tem_depois - occ[i] - 1)
+
                     self.objective_builder.add_term(
-                        expression=sum(vars_meio),
-                        peso=5,
-                        descricao=f"Anti-Janela Prof {prof} ({dia} Aula {aula_meio})"
+                        expression=janela,
+                        peso=-self.PESO_JANELA,
+                        descricao=f"JANELA {prof} {dia} Aula {aulas[i]}",
                     )
+                    termos_janela += 1
 
-        logging.info("Objetivo de compactação de professores adicionado com sucesso.")
+        # Planejamento individual isolado
+        termos_isolado = 0
+        for prof, slots_dict in self.plan_ind_vars.items():
+            pi = {self._clean_slot(k): v for k, v in slots_dict.items()}
+            for dia, aulas in grade.items():
+                for i, aula in enumerate(aulas):
+                    var = pi.get(self._slot(dia, aula))
+                    if var is None:
+                        continue
+                    vizinhos = []
+                    if i > 0 and aulas[i - 1] == aula - 1:
+                        v_ant = pi.get(self._slot(dia, aulas[i - 1]))
+                        if v_ant is not None:
+                            vizinhos.append(v_ant)
+                    if i < len(aulas) - 1 and aulas[i + 1] == aula + 1:
+                        v_prox = pi.get(self._slot(dia, aulas[i + 1]))
+                        if v_prox is not None:
+                            vizinhos.append(v_prox)
 
-    def _obter_todos_professores(self):
-        profs = set()
-        for atribuicoes_lista in self.mapa_professores.values():
-            for p in atribuicoes_lista:
-                profs.add(p)
-        return profs
+                    isolado = self.model.NewBoolVar(f"pi_isolado_{prof}_{dia}_{aula}")
+                    self.model.Add(isolado >= var - sum(vizinhos))
+
+                    self.objective_builder.add_term(
+                        expression=isolado,
+                        peso=-self.PESO_PLAN_ISOLADO,
+                        descricao=f"PLAN IND ISOLADO {prof} {dia} Aula {aula}",
+                    )
+                    termos_isolado += 1
+
+        logging.info(
+            f"Objetivo de compactação de professores adicionado: {termos_janela} termos de janela "
+            f"(peso {self.PESO_JANELA}) e {termos_isolado} termos de planejamento isolado "
+            f"(peso {self.PESO_PLAN_ISOLADO})."
+        )
