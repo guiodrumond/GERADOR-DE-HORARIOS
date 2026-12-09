@@ -55,9 +55,9 @@ CAMADAS = {
     "CONFLITO_TURMA": True,
     "CONFLITO_PROFESSOR": True,
     "PARES_PEDAGOGICOS": True,
-    "DISPONIBILIDADE": True,
-    "PLANEJAMENTO_COLETIVO": True,
-    "PLANEJAMENTO_INDIVIDUAL": True,
+    "DISPONIBILIDADE": False,
+    "PLANEJAMENTO_COLETIVO": False,
+    "PLANEJAMENTO_INDIVIDUAL": False,
     "ATIVIDADES_AVULSAS": True,
     "MAX_DIAS": True,
     "MAX_DIAS_FLEXIVEL": True,   # True = excesso vira penalidade, False = limite rígido
@@ -264,7 +264,11 @@ def main(input_excel: str, target_turma: str):
             logging.error("❌ Planejamento impossível. O solver não será executado.")
             return
 
-    regras = RuleParser().parse(base.restricoes)
+    regras = RuleParser().parse(
+        base.restricoes,
+        base.padroes_pedagogicos,
+    )
+
     model, variables = DecisionVariableBuilder(base).build()
 
     # ======================================================

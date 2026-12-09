@@ -1,72 +1,169 @@
 import logging
 
-# Importações dos Handlers Ativos
-from src.solver.rules.handlers.fixed_schedule_handler import FixedScheduleHandler
-from src.solver.rules.handlers.different_days_handler import DifferentDaysHandler
-from src.solver.rules.handlers.max_consecutive_handler import MaxConsecutiveHandler
-from src.solver.rules.handlers.block_continuous_handler import BlockContinuousHandler
+
+# ==========================================================
+# HANDLERS ATIVOS
+# ==========================================================
+
+from src.solver.rules.handlers.fixed_schedule_handler import (
+    FixedScheduleHandler,
+)
+
+from src.solver.rules.handlers.different_days_handler import (
+    DifferentDaysHandler,
+)
+
+from src.solver.rules.handlers.max_consecutive_handler import (
+    MaxConsecutiveHandler,
+)
+
+from src.solver.rules.handlers.block_continuous_handler import (
+    BlockContinuousHandler,
+)
+
+from src.solver.rules.handlers.colar_duplas_handler import (
+    ColarDuplasHandler,
+)
+
 
 class NoOpHandler:
     """
-    Padrão Null Object (No-Operation).
-    Usado para regras que existem no Excel, mas que são tratadas de forma 
-    estrutural em outras partes do sistema (como objetivos ou constraints core).
-    Evita que o RuleEngine quebre e limpa os logs de aviso.
+    Padrão Null Object.
+
+    Usado para regras existentes no Excel
+    que são tratadas em outras partes
+    do sistema.
     """
-    def __init__(self, *args, **kwargs):
+
+    def __init__(
+        self,
+        *args,
+        **kwargs,
+    ):
         pass
 
-    def apply(self, regra) -> int:
-        # Retorna 0 informando que nenhuma restrição matemática extra foi gerada
+    def apply(
+        self,
+        regra,
+    ) -> int:
+
         return 0
 
 
 class RuleRegistry:
     """
-    Catálogo central dos tipos de regra suportados pelo sistema.
-    Mapeia o nome da regra (do Excel) para a classe Handler correspondente.
+    Catálogo central dos tipos de regra
+    suportados pelo sistema.
     """
 
-    # 1. REGRAS ATIVAS (Geram restrições rígidas no Solver)
+    # ======================================================
+    # REGRAS ATIVAS
+    # ======================================================
+
     _ACTIVE_RULES = {
-        "DIA": FixedScheduleHandler,
-        "AULA_INICIAL": FixedScheduleHandler,
-        "AULA_FINAL": FixedScheduleHandler,
-        "DIAS_DIFERENTES": DifferentDaysHandler,
-        "MAX_CONSECUTIVAS": MaxConsecutiveHandler,
-        "BLOCO_CONTINUO_MINIMO": BlockContinuousHandler,
+
+        "DIA":
+            FixedScheduleHandler,
+
+        "AULA_INICIAL":
+            FixedScheduleHandler,
+
+        "AULA_FINAL":
+            FixedScheduleHandler,
+
+        "DIAS_DIFERENTES":
+            DifferentDaysHandler,
+
+        "MAX_CONSECUTIVAS":
+            MaxConsecutiveHandler,
+
+        "BLOCO_CONTINUO_MINIMO":
+            BlockContinuousHandler,
+
+        # Nova regra pedagógica.
+        "COLAR_DUPLAS":
+            ColarDuplasHandler,
     }
 
-    # 2. REGRAS ESTRUTURAIS OU DESATIVADAS (Tratadas por Constraints/Objetivos dedicados)
+    # ======================================================
+    # REGRAS ESTRUTURAIS OU TRATADAS EM OUTROS LOCAIS
+    # ======================================================
+
     _STRUCTURAL_OR_IGNORED_RULES = {
-        "PARES": NoOpHandler,               # Resolvida por PedagogicalPairsConstraint
-        "BLOCO_OTIMO": NoOpHandler,         # Resolvida por AreaCompactnessObjective
-        "BLOCO_ACEITAVEL": NoOpHandler,     # Resolvida por AreaCompactnessObjective
-        "BLOCO_MINIMO": NoOpHandler,        # Coberta por MaxConsecutive/AreaCompactness
-        "COMPLEMENTO": NoOpHandler,         # Desativada/Não utilizada
-        "COMPLEMENTO_POSICAO": NoOpHandler, # Desativada/Não utilizada
+
+        "PARES":
+            NoOpHandler,
+
+        "BLOCO_OTIMO":
+            NoOpHandler,
+
+        "BLOCO_ACEITAVEL":
+            NoOpHandler,
+
+        "BLOCO_MINIMO":
+            NoOpHandler,
+
+        "COMPLEMENTO":
+            NoOpHandler,
+
+        "COMPLEMENTO_POSICAO":
+            NoOpHandler,
     }
 
-    # União de todos os mapeamentos para validação de suporte
-    _RULES = {**_ACTIVE_RULES, **_STRUCTURAL_OR_IGNORED_RULES}
+    # ======================================================
+    # TODAS AS REGRAS
+    # ======================================================
+
+    _RULES = {
+        **_ACTIVE_RULES,
+        **_STRUCTURAL_OR_IGNORED_RULES,
+    }
 
     @classmethod
-    def is_supported(cls, tipo: str) -> bool:
-        return tipo in cls._RULES
+    def is_supported(
+        cls,
+        tipo: str,
+    ) -> bool:
+
+        return (
+            tipo
+            in cls._RULES
+        )
 
     @classmethod
-    def get_handler(cls, tipo: str):
-        if not cls.is_supported(tipo):
-            raise ValueError(f"Tipo de regra não suportado pelo sistema: '{tipo}'")
+    def get_handler(
+        cls,
+        tipo: str,
+    ):
 
-        handler = cls._RULES[tipo]
-        
-        # Log discreto se estivermos usando um NoOpHandler para regras estruturais
+        if not cls.is_supported(
+            tipo
+        ):
+
+            raise ValueError(
+                f"Tipo de regra não suportado "
+                f"pelo sistema: '{tipo}'"
+            )
+
+        handler = (
+            cls._RULES[tipo]
+        )
+
         if handler == NoOpHandler:
-            logging.debug(f"Regra '{tipo}' identificada como estrutural/NoOp. Ignorando aplicação via Engine.")
+
+            logging.debug(
+                f"Regra '{tipo}' identificada "
+                f"como estrutural/NoOp. "
+                f"Ignorando aplicação via Engine."
+            )
 
         return handler
 
     @classmethod
-    def supported_types(cls) -> list[str]:
-        return sorted(cls._RULES.keys())
+    def supported_types(
+        cls,
+    ) -> list[str]:
+
+        return sorted(
+            cls._RULES.keys()
+        )
