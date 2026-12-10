@@ -183,7 +183,6 @@ class GridBuilder:
             aulas_possiveis = [1, 2, 3, 4, 5, 6]
             
             for prof in self.base.professores:
-                print(f"DEBUG PROFESSOR {prof.nome}: {prof.__dict__}")
                 ch_total = int(float(getattr(prof, 'carga_horaria', getattr(prof, 'ch', 0))))
                 if ch_total <= 0:
                     continue

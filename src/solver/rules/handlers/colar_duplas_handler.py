@@ -1,44 +1,34 @@
 import logging
 from collections import defaultdict
+from itertools import combinations
 
 
 class ColarDuplasHandler:
     """
     Regra pedagógica: COLAR_DUPLAS
 
-    Exemplo na planilha:
+    Exemplo:
         MEST | COLAR_DUPLAS | S
 
     Regra:
 
-    1. Atua apenas no componente/área configurado.
-    2. Atua apenas em professores com CH 25 ou 26.
-    3. Considera blocos de exatamente 2 aulas.
-    4. Organiza os blocos por PROFESSOR e por TURMA.
-    5. Havendo pelo menos duas turmas diferentes,
-       exige pelo menos UMA ocorrência de:
+    1. Atua somente quando COLAR_DUPLAS estiver ativo.
+    2. Identifica professores do alvo com CH 25 ou 26.
+    3. O professor precisa possuir pelo menos duas turmas elegíveis.
+    4. Para cada professor elegível, o Solver escolhe exatamente UMA
+       colagem entre duas turmas diferentes.
+    5. Cada colagem une dois blocos de tamanho 2, formando quatro
+       aulas consecutivas para o professor.
+    6. A escolha pode usar qualquer combinação A/B dos blocos.
+    7. Nas turmas que participarem da colagem:
+       CHSA + CNST + LEST >= 2 padrões contínuos satisfeitos.
+    8. Nas demais turmas gerenciadas:
+       CHSA + CNST + LEST >= 3.
+    9. FTP BLOCO4 não é flexibilizado.
 
-           Turma A, Turma A, Turma B, Turma B
-
-       ou:
-
-           Turma B, Turma B, Turma A, Turma A
-
-       formando 4 aulas consecutivas no mesmo dia.
-
-    IMPORTANTE:
-
-    Se uma turma possuir dois blocos, por exemplo:
-
-        1MMD01_MAT_A
-        1MMD01_MAT_B
-
-    basta UM desses blocos participar da colagem.
-
-    O outro bloco continua livre para ser distribuído normalmente,
-    inclusive respeitando DIAS_DIFERENTES.
-
-    A regra não obriga todas as duplas do professor a ficarem juntas.
+    A variável de candidato representa uma ESCOLHA pedagógica.
+    Se candidato = 1, os dois blocos são obrigados às posições
+    correspondentes.
     """
 
     VALORES_ATIVOS = {
@@ -55,6 +45,17 @@ class ColarDuplasHandler:
         "NONE",
         "NAN",
         "A DEFINIR",
+    }
+
+    AREAS_CONTINUAS = (
+        "CHSA",
+        "CNST",
+        "LEST",
+    )
+
+    CARGAS_ELEGIVEIS = {
+        25,
+        26,
     }
 
     def __init__(
@@ -77,22 +78,31 @@ class ColarDuplasHandler:
             self._criar_mapa_professores()
         )
 
+        self.aulas_por_dia = (
+            self._mapear_aulas_por_dia()
+        )
+
+        # Diagnóstico / integração
+        self.candidatos_por_professor = {}
+        self.participa_por_turma = {}
+        self.satisfacao_continua = {}
+
     # ==================================================
     # REGRA PRINCIPAL
     # ==================================================
 
     def apply(self, regra):
 
-        valor = self._norm(regra.valor)
-
-        if valor not in self.VALORES_ATIVOS:
+        if not self._ativo(regra.valor):
             return 0
 
-        alvo = self._norm(regra.alvo)
+        alvo = self._norm(
+            regra.alvo
+        )
 
         logging.info(
-            "Aplicando COLAR_DUPLAS para %s "
-            "(professores CH 25/26)...",
+            "COLAR_DUPLAS: construindo regra para %s "
+            "(CH 25/26).",
             alvo,
         )
 
@@ -102,30 +112,39 @@ class ColarDuplasHandler:
             )
         )
 
-        quantidade = 0
-        regulados = 0
+        # Mantém somente professores que realmente
+        # possuem duas ou mais turmas elegíveis.
+        estrutura = {
+            professor: turmas_blocos
+            for professor, turmas_blocos
+            in estrutura.items()
+            if len(turmas_blocos) >= 2
+        }
+
+        if not estrutura:
+            logging.info(
+                "COLAR_DUPLAS %s: nenhum professor "
+                "elegível encontrado.",
+                alvo,
+            )
+            return 0
+
+        # Todos os candidatos que envolvem determinada turma.
+        # Isso permitirá construir participa[turma].
+        candidatos_por_turma = defaultdict(list)
+
+        professores_aplicados = 0
+
+        # ==================================================
+        # 1. CANDIDATOS DE COLAGEM
+        # ==================================================
 
         for professor, turmas_blocos in sorted(
             estrutura.items()
         ):
 
-            turmas = sorted(
-                turmas_blocos.keys()
-            )
-
-            if len(turmas) < 2:
-
-                logging.info(
-                    "COLAR_DUPLAS: %s ignorado. "
-                    "Somente %s turma(s) elegível(is).",
-                    professor,
-                    len(turmas),
-                )
-
-                continue
-
             candidatos = (
-                self._criar_candidatos_do_professor(
+                self._criar_candidatos_professor(
                     professor=professor,
                     turmas_blocos=turmas_blocos,
                     alvo=alvo,
@@ -133,50 +152,388 @@ class ColarDuplasHandler:
             )
 
             if not candidatos:
-
                 raise ValueError(
                     f"COLAR_DUPLAS = S para {alvo}, "
                     f"mas o professor {professor} "
-                    f"(CH 25/26) não possui nenhuma "
-                    f"combinação possível de duas turmas "
-                    f"em 4 aulas consecutivas."
+                    f"não possui nenhuma colagem possível."
                 )
 
-            # Pelo menos UMA colagem precisa acontecer.
-            self.model.Add(
-                sum(candidatos) >= 1
+            vars_candidatos = [
+                item["var"]
+                for item in candidatos
+            ]
+
+            # Cada professor elegível terá exatamente
+            # UMA ocorrência de COLAR_DUPLAS.
+            self.model.AddExactlyOne(
+                vars_candidatos
             )
 
-            quantidade += 1
-            regulados += 1
+            self.candidatos_por_professor[
+                professor
+            ] = candidatos
 
-            total_blocos = sum(
-                len(blocos)
-                for blocos
-                in turmas_blocos.values()
-            )
+            for item in candidatos:
+
+                candidatos_por_turma[
+                    item["turma_a"]
+                ].append(
+                    item["var"]
+                )
+
+                candidatos_por_turma[
+                    item["turma_b"]
+                ].append(
+                    item["var"]
+                )
+
+            professores_aplicados += 1
 
             logging.info(
-                "COLAR_DUPLAS: %s com %s turmas, "
-                "%s blocos de 2 e %s candidatos "
-                "de colagem.",
+                "COLAR_DUPLAS: %s | "
+                "%s turmas | %s candidatos.",
                 professor,
-                len(turmas),
-                total_blocos,
+                len(turmas_blocos),
                 len(candidatos),
             )
 
+        # ==================================================
+        # 2. TURMAS GERENCIADAS
+        # ==================================================
+        #
+        # Incluímos todas as turmas desses professores,
+        # inclusive aquelas que não forem escolhidas.
+        #
+        # Nas escolhidas:
+        #     2 de 3 blocos contínuos.
+        #
+        # Nas não escolhidas:
+        #     3 de 3.
+        # ==================================================
+
+        turmas_gerenciadas = set()
+
+        for turmas_blocos in (
+            estrutura.values()
+        ):
+            turmas_gerenciadas.update(
+                turmas_blocos.keys()
+            )
+
+        # ==================================================
+        # 3. VARIÁVEL PARTICIPA[turma]
+        # ==================================================
+
+        for turma in sorted(
+            turmas_gerenciadas
+        ):
+
+            participa = (
+                self.model.NewBoolVar(
+                    self._nome_seguro(
+                        f"participa_colagem_{alvo}_{turma}"
+                    )
+                )
+            )
+
+            candidatos_turma = (
+                candidatos_por_turma.get(
+                    turma,
+                    []
+                )
+            )
+
+            if candidatos_turma:
+
+                # participa = OR(candidatos da turma)
+                self.model.AddMaxEquality(
+                    participa,
+                    candidatos_turma,
+                )
+
+            else:
+
+                self.model.Add(
+                    participa == 0
+                )
+
+            self.participa_por_turma[
+                turma
+            ] = participa
+
+        # ==================================================
+        # 4. SATISFAÇÃO DOS BLOCOS CONTÍNUOS
+        # ==================================================
+        #
+        # Para cada turma gerenciada, criamos:
+        #
+        # satisfeito_CHSA
+        # satisfeito_CNST
+        # satisfeito_LEST
+        #
+        # e então:
+        #
+        # H + C + L >= 3 - participa
+        #
+        # participa = 0 -> >= 3
+        # participa = 1 -> >= 2
+        # ==================================================
+
+        for turma in sorted(
+            turmas_gerenciadas
+        ):
+
+            satisfacoes = {}
+
+            for area in (
+                self.AREAS_CONTINUAS
+            ):
+
+                minimo = (
+                    self._valor_bloco_continuo_minimo(
+                        area
+                    )
+                )
+
+                if minimo is None:
+                    continue
+
+                satisfeito = (
+                    self._criar_satisfacao_continua(
+                        turma=turma,
+                        alvo=area,
+                        minimo=minimo,
+                    )
+                )
+
+                satisfacoes[
+                    area
+                ] = satisfeito
+
+            self.satisfacao_continua[
+                turma
+            ] = satisfacoes
+
+            # A flexibilização 3 -> 2 pressupõe
+            # exatamente as três áreas pedagógicas.
+            ausentes = [
+                area
+                for area in self.AREAS_CONTINUAS
+                if area not in satisfacoes
+            ]
+
+            if ausentes:
+                raise ValueError(
+                    f"COLAR_DUPLAS: faltam regras "
+                    f"BLOCO_CONTINUO_MINIMO para "
+                    f"{', '.join(ausentes)} "
+                    f"na turma {turma}."
+                )
+
+            h = satisfacoes["CHSA"]
+            c = satisfacoes["CNST"]
+            l = satisfacoes["LEST"]
+
+            participa = (
+                self.participa_por_turma[
+                    turma
+                ]
+            )
+
+            # Regra central:
+            #
+            # não participante:
+            #     H + C + L >= 3
+            #
+            # participante:
+            #     H + C + L >= 2
+            self.model.Add(
+                h + c + l
+                >=
+                3 - participa
+            )
+
         logging.info(
-            "COLAR_DUPLAS %s aplicado a %s "
-            "professor(es) CH 25/26.",
+            "COLAR_DUPLAS %s: aplicado a %s "
+            "professor(es), com %s turma(s) "
+            "sob regra de continuidade condicional.",
             alvo,
-            regulados,
+            professores_aplicados,
+            len(turmas_gerenciadas),
         )
 
-        return quantidade
+        return professores_aplicados
 
     # ==================================================
-    # ESTRUTURA:
+    # CANDIDATOS DO PROFESSOR
+    # ==================================================
+
+    def _criar_candidatos_professor(
+        self,
+        professor,
+        turmas_blocos,
+        alvo,
+    ):
+
+        candidatos = []
+
+        turmas = sorted(
+            turmas_blocos.keys()
+        )
+
+        for turma_a, turma_b in combinations(
+            turmas,
+            2,
+        ):
+
+            blocos_a = (
+                turmas_blocos[
+                    turma_a
+                ]
+            )
+
+            blocos_b = (
+                turmas_blocos[
+                    turma_b
+                ]
+            )
+
+            for bloco_a in blocos_a:
+
+                for bloco_b in blocos_b:
+
+                    # ----------------------------------
+                    # ORDEM A -> B
+                    # ----------------------------------
+
+                    candidatos.extend(
+                        self._criar_candidatos_ordem(
+                            professor=professor,
+                            alvo=alvo,
+                            turma_a=turma_a,
+                            turma_b=turma_b,
+                            bloco_primeiro=bloco_a,
+                            bloco_segundo=bloco_b,
+                        )
+                    )
+
+                    # ----------------------------------
+                    # ORDEM B -> A
+                    # ----------------------------------
+
+                    candidatos.extend(
+                        self._criar_candidatos_ordem(
+                            professor=professor,
+                            alvo=alvo,
+                            turma_a=turma_b,
+                            turma_b=turma_a,
+                            bloco_primeiro=bloco_b,
+                            bloco_segundo=bloco_a,
+                        )
+                    )
+
+        return candidatos
+
+    def _criar_candidatos_ordem(
+        self,
+        professor,
+        alvo,
+        turma_a,
+        turma_b,
+        bloco_primeiro,
+        bloco_segundo,
+    ):
+
+        candidatos = []
+
+        vars_primeiro = (
+            self.variables.get(
+                bloco_primeiro.id,
+                {}
+            )
+        )
+
+        vars_segundo = (
+            self.variables.get(
+                bloco_segundo.id,
+                {}
+            )
+        )
+
+        for (
+            slot_primeiro,
+            x_primeiro,
+        ) in vars_primeiro.items():
+
+            dia, aula = (
+                self._parse_slot(
+                    slot_primeiro
+                )
+            )
+
+            slot_segundo = (
+                f"{dia}_{aula + 2}"
+            )
+
+            x_segundo = (
+                vars_segundo.get(
+                    slot_segundo
+                )
+            )
+
+            if x_segundo is None:
+                continue
+
+            nome = self._nome_seguro(
+                "colar_"
+                f"{alvo}_"
+                f"{professor}_"
+                f"{bloco_primeiro.id}_"
+                f"{bloco_segundo.id}_"
+                f"{dia}_{aula}"
+            )
+
+            escolha = (
+                self.model.NewBoolVar(
+                    nome
+                )
+            )
+
+            # A variável "escolha" representa
+            # a decisão pedagógica.
+            #
+            # Se for escolhida, os dois blocos
+            # são fixados nas posições consecutivas.
+
+            self.model.Add(
+                x_primeiro == 1
+            ).OnlyEnforceIf(
+                escolha
+            )
+
+            self.model.Add(
+                x_segundo == 1
+            ).OnlyEnforceIf(
+                escolha
+            )
+
+            candidatos.append(
+                {
+                    "var": escolha,
+                    "professor": professor,
+                    "turma_a": turma_a,
+                    "turma_b": turma_b,
+                    "bloco_a": bloco_primeiro.id,
+                    "bloco_b": bloco_segundo.id,
+                    "dia": dia,
+                    "aula_inicio": aula,
+                }
+            )
+
+        return candidatos
+
+    # ==================================================
+    # ESTRUTURA
     # PROFESSOR -> TURMA -> BLOCOS DE 2
     # ==================================================
 
@@ -185,8 +542,10 @@ class ColarDuplasHandler:
         alvo,
     ):
 
-        professores_elegiveis = (
-            self._professores_ch_25_26()
+        elegiveis = (
+            self._professores_elegiveis(
+                alvo
+            )
         )
 
         resultado = defaultdict(
@@ -197,13 +556,17 @@ class ColarDuplasHandler:
 
             try:
                 tamanho = int(
-                    float(bloco.tamanho)
+                    float(
+                        bloco.tamanho
+                    )
                 )
 
-            except (TypeError, ValueError):
+            except (
+                TypeError,
+                ValueError,
+            ):
                 continue
 
-            # Só trabalhamos com duplas.
             if tamanho != 2:
                 continue
 
@@ -228,13 +591,11 @@ class ColarDuplasHandler:
                     bloco.turma
                 )
 
-                componente_norm = self._norm(
-                    componente
-                )
-
                 chave = (
                     turma,
-                    componente_norm,
+                    self._norm(
+                        componente
+                    ),
                 )
 
                 professores = (
@@ -248,11 +609,11 @@ class ColarDuplasHandler:
 
                     if (
                         professor
-                        not in professores_elegiveis
+                        not in elegiveis
                     ):
                         continue
 
-                    blocos_da_turma = (
+                    lista = (
                         resultado[
                             professor
                         ][
@@ -260,27 +621,27 @@ class ColarDuplasHandler:
                         ]
                     )
 
-                    # Evita inserir o mesmo bloco
-                    # mais de uma vez.
-                    if bloco not in blocos_da_turma:
-
-                        blocos_da_turma.append(
+                    if bloco not in lista:
+                        lista.append(
                             bloco
                         )
 
         return resultado
 
     # ==================================================
-    # PROFESSORES CH 25/26
+    # PROFESSORES ELEGÍVEIS
     # ==================================================
 
-    def _professores_ch_25_26(
+    def _professores_elegiveis(
         self,
+        alvo,
     ):
 
         resultado = set()
 
-        for professor in self.base.professores:
+        for professor in (
+            self.base.professores
+        ):
 
             nome = self._norm(
                 professor.nome
@@ -290,20 +651,47 @@ class ColarDuplasHandler:
                 continue
 
             try:
-                carga_horaria = int(
+                ch = int(
                     float(
                         professor.carga_horaria
                     )
                 )
 
-            except (TypeError, ValueError):
+            except (
+                TypeError,
+                ValueError,
+            ):
                 continue
 
-            if carga_horaria in {
-                25,
-                26,
-            }:
+            if (
+                ch
+                not in self.CARGAS_ELEGIVEIS
+            ):
+                continue
 
+            componente_prof = self._norm(
+                getattr(
+                    professor,
+                    "componente",
+                    None,
+                )
+            )
+
+            especialidade_prof = self._norm(
+                getattr(
+                    professor,
+                    "especialidade",
+                    None,
+                )
+            )
+
+            if (
+                componente_prof == alvo
+                or especialidade_prof == alvo
+                or self.componente_para_area.get(
+                    especialidade_prof
+                ) == alvo
+            ):
                 resultado.add(
                     nome
                 )
@@ -311,214 +699,399 @@ class ColarDuplasHandler:
         return resultado
 
     # ==================================================
-    # CANDIDATOS POR PROFESSOR
+    # SATISFAÇÃO DOS BLOCOS CONTÍNUOS
     # ==================================================
 
-    def _criar_candidatos_do_professor(
+    def _criar_satisfacao_continua(
         self,
-        professor,
-        turmas_blocos,
+        turma,
         alvo,
+        minimo,
     ):
-        """
-        Primeiro escolhe DUAS TURMAS diferentes.
 
-        Depois testa as combinações entre os blocos
-        de 2 existentes nessas duas turmas.
-
-        Exemplo:
-
-            1MMD01:
-                MAT_A
-                MAT_B
-
-            1MMD02:
-                MAT_A
-                MAT_B
-
-        Combinações possíveis:
-
-            01_A + 02_A
-            01_A + 02_B
-            01_B + 02_A
-            01_B + 02_B
-
-        Em ambas as ordens.
-        """
-
-        candidatos = []
-
-        turmas = sorted(
-            turmas_blocos.keys()
+        blocos = (
+            self._blocos_do_alvo(
+                turma,
+                alvo,
+            )
         )
 
-        for i in range(
-            len(turmas)
+        if not blocos:
+            raise ValueError(
+                f"COLAR_DUPLAS: não existem "
+                f"blocos de {alvo} "
+                f"na turma {turma}."
+            )
+
+        janelas = []
+
+        for dia, aulas in (
+            self.aulas_por_dia.items()
         ):
 
-            for j in range(
-                i + 1,
-                len(turmas),
-            ):
+            for aula_inicio in aulas:
 
-                turma_a = turmas[i]
-                turma_b = turmas[j]
-
-                blocos_a = (
-                    turmas_blocos[
-                        turma_a
-                    ]
+                aula_final = (
+                    aula_inicio
+                    + minimo
+                    - 1
                 )
 
-                blocos_b = (
-                    turmas_blocos[
-                        turma_b
-                    ]
+                if (
+                    aula_final
+                    not in aulas
+                ):
+                    continue
+
+                janela = (
+                    self.model.NewBoolVar(
+                        self._nome_seguro(
+                            f"colar_continua_"
+                            f"{turma}_"
+                            f"{alvo}_"
+                            f"{dia}_"
+                            f"{aula_inicio}_"
+                            f"{aula_final}"
+                        )
+                    )
                 )
 
-                # Agora combinamos apenas blocos
-                # pertencentes às duas turmas escolhidas.
-                for bloco_a in blocos_a:
+                termos = []
 
-                    for bloco_b in blocos_b:
+                for bloco in blocos:
 
-                        # A seguido de B.
-                        candidatos.extend(
-                            self._candidatos_ordem(
-                                professor=professor,
-                                bloco_primeiro=bloco_a,
-                                bloco_segundo=bloco_b,
-                                alvo=alvo,
-                            )
+                    termos.extend(
+                        self._termos_area_na_janela(
+                            bloco=bloco,
+                            alvo=alvo,
+                            dia=dia,
+                            aula_inicio=aula_inicio,
+                            aula_final=aula_final,
                         )
+                    )
 
-                        # B seguido de A.
-                        candidatos.extend(
-                            self._candidatos_ordem(
-                                professor=professor,
-                                bloco_primeiro=bloco_b,
-                                bloco_segundo=bloco_a,
-                                alvo=alvo,
-                            )
-                        )
+                if not termos:
 
-        return candidatos
+                    self.model.Add(
+                        janela == 0
+                    )
+
+                else:
+
+                    self.model.Add(
+                        sum(termos)
+                        >=
+                        minimo
+                    ).OnlyEnforceIf(
+                        janela
+                    )
+
+                janelas.append(
+                    janela
+                )
+
+        if not janelas:
+            raise ValueError(
+                f"COLAR_DUPLAS: nenhuma "
+                f"janela contínua possível para "
+                f"{alvo} na turma {turma}."
+            )
+
+        satisfeito = (
+            self.model.NewBoolVar(
+                self._nome_seguro(
+                    f"satisfeito_continua_"
+                    f"{turma}_{alvo}"
+                )
+            )
+        )
+
+        self.model.AddMaxEquality(
+            satisfeito,
+            janelas,
+        )
+
+        return satisfeito
 
     # ==================================================
-    # CANDIDATOS DE 4 AULAS CONSECUTIVAS
+    # CONSULTA DAS REGRAS DE CONTINUIDADE
     # ==================================================
 
-    def _candidatos_ordem(
+    def _valor_bloco_continuo_minimo(
         self,
-        professor,
-        bloco_primeiro,
-        bloco_segundo,
         alvo,
     ):
-        """
-        Os blocos têm tamanho 2.
 
-        Se o primeiro começa em:
+        alvo = self._norm(
+            alvo
+        )
 
-            SEG_1
+        # Primeiro verifica RESTRICOES.
+        for restricao in (
+            self.base.restricoes
+        ):
 
-        o segundo precisa começar em:
+            regra = self._norm(
+                restricao.regra
+            )
 
-            SEG_3
+            if regra == (
+                f"{alvo}_"
+                "BLOCO_CONTINUO_MINIMO"
+            ):
 
-        produzindo:
+                try:
+                    return int(
+                        float(
+                            restricao.valor
+                        )
+                    )
 
-            aulas 1, 2, 3 e 4
+                except (
+                    TypeError,
+                    ValueError,
+                ):
+                    return None
 
-        Da mesma forma:
+        # Depois verifica PADROES_PEDAGOGICOS,
+        # caso a regra seja migrada para lá.
+        for padrao in getattr(
+            self.base,
+            "padroes_pedagogicos",
+            [],
+        ):
 
-            SEG_2 + SEG_4 -> aulas 2 a 5
-            SEG_3 + SEG_5 -> aulas 3 a 6
-        """
+            if (
+                self._norm(
+                    padrao.componente
+                ) == alvo
+                and self._norm(
+                    padrao.tipo
+                )
+                == "BLOCO_CONTINUO_MINIMO"
+            ):
+
+                try:
+                    return int(
+                        float(
+                            padrao.valor
+                        )
+                    )
+
+                except (
+                    TypeError,
+                    ValueError,
+                ):
+                    return None
+
+        return None
+
+    # ==================================================
+    # BLOCOS DAS ÁREAS
+    # ==================================================
+
+    def _blocos_do_alvo(
+        self,
+        turma,
+        alvo,
+    ):
 
         resultado = []
 
-        vars_primeiro = (
-            self.variables.get(
-                bloco_primeiro.id,
-                {},
-            )
-        )
+        for bloco in (
+            self.base.blocos
+        ):
 
-        vars_segundo = (
-            self.variables.get(
-                bloco_segundo.id,
-                {},
-            )
-        )
-
-        for (
-            slot_primeiro,
-            var_primeiro,
-        ) in vars_primeiro.items():
-
-            dia, aula = self._parse_slot(
-                slot_primeiro
-            )
-
-            slot_segundo = (
-                f"{dia}_{aula + 2}"
-            )
-
-            var_segundo = (
-                vars_segundo.get(
-                    slot_segundo
-                )
-            )
-
-            if var_segundo is None:
+            if self._norm(
+                bloco.turma
+            ) != self._norm(
+                turma
+            ):
                 continue
 
-            nome_variavel = (
-                "colar_duplas__"
-                f"{self._nome_seguro(alvo)}__"
-                f"{self._nome_seguro(professor)}__"
-                f"{self._nome_seguro(bloco_primeiro.id)}__"
-                f"{self._nome_seguro(bloco_segundo.id)}__"
-                f"{dia}_{aula}"
-            )
-
-            juntos = (
-                self.model.NewBoolVar(
-                    nome_variavel
+            if self._bloco_pertence_ao_alvo(
+                bloco,
+                alvo,
+            ):
+                resultado.append(
+                    bloco
                 )
-            )
-
-            # juntos = primeiro AND segundo
-
-            self.model.Add(
-                juntos
-                <=
-                var_primeiro
-            )
-
-            self.model.Add(
-                juntos
-                <=
-                var_segundo
-            )
-
-            self.model.Add(
-                juntos
-                >=
-                var_primeiro
-                + var_segundo
-                - 1
-            )
-
-            resultado.append(
-                juntos
-            )
 
         return resultado
 
+    def _componente_pertence_ao_alvo(
+        self,
+        componente,
+        alvo,
+    ):
+        """
+        Verifica se uma especialidade/componente
+        pertence diretamente ao alvo ou à área alvo.
+
+        Exemplo:
+            componente = MAT
+            alvo = MEST
+
+        Retorna True quando o mapa de especialidades
+        indicar MAT -> MEST.
+        """
+
+        componente = self._norm(
+            componente
+        )
+
+        alvo = self._norm(
+            alvo
+        )
+
+        if componente == alvo:
+            return True
+
+        return (
+            self.componente_para_area.get(
+                componente
+            )
+            == alvo
+        )
+
+    def _bloco_pertence_ao_alvo(
+        self,
+        bloco,
+        alvo,
+    ):
+
+        alvo = self._norm(
+            alvo
+        )
+
+        componentes = (
+            bloco.componentes
+            if isinstance(
+                bloco.componentes,
+                (list, tuple, set),
+            )
+            else [bloco.componentes]
+        )
+
+        for componente in componentes:
+
+            componente = self._norm(
+                componente
+            )
+
+            if componente == alvo:
+                return True
+
+            if (
+                self.componente_para_area.get(
+                    componente
+                )
+                == alvo
+            ):
+                return True
+
+        return False
+
     # ==================================================
-    # ATRIBUIÇÕES
+    # MATEMÁTICA DA JANELA
+    # ==================================================
+
+    def _termos_area_na_janela(
+        self,
+        bloco,
+        alvo,
+        dia,
+        aula_inicio,
+        aula_final,
+    ):
+
+        termos = []
+
+        for (
+            slot_id,
+            var,
+        ) in self.variables[
+            bloco.id
+        ].items():
+
+            slot_dia, slot_aula = (
+                self._parse_slot(
+                    slot_id
+                )
+            )
+
+            if slot_dia != dia:
+                continue
+
+            coeficiente = (
+                self._coeficiente_area_na_janela(
+                    bloco=bloco,
+                    alvo=alvo,
+                    bloco_inicio=slot_aula,
+                    janela_inicio=aula_inicio,
+                    janela_final=aula_final,
+                )
+            )
+
+            if coeficiente > 0:
+
+                termos.append(
+                    coeficiente
+                    * var
+                )
+
+        return termos
+
+    def _coeficiente_area_na_janela(
+        self,
+        bloco,
+        alvo,
+        bloco_inicio,
+        janela_inicio,
+        janela_final,
+    ):
+
+        if not self._bloco_pertence_ao_alvo(
+            bloco,
+            alvo,
+        ):
+            return 0
+
+        bloco_final = (
+            bloco_inicio
+            + int(
+                float(
+                    bloco.tamanho
+                )
+            )
+            - 1
+        )
+
+        inicio_intersecao = max(
+            bloco_inicio,
+            janela_inicio,
+        )
+
+        fim_intersecao = min(
+            bloco_final,
+            janela_final,
+        )
+
+        if (
+            inicio_intersecao
+            >
+            fim_intersecao
+        ):
+            return 0
+
+        return (
+            fim_intersecao
+            - inicio_intersecao
+            + 1
+        )
+
+    # ==================================================
+    # MAPAS
     # ==================================================
 
     def _criar_mapa_professores(
@@ -553,45 +1126,6 @@ class ColarDuplasHandler:
 
         return mapa
 
-    # ==================================================
-    # COMPONENTES E ÁREAS
-    # ==================================================
-
-    def _componente_pertence_ao_alvo(
-        self,
-        componente,
-        alvo,
-    ):
-
-        componente = self._norm(
-            componente
-        )
-
-        alvo = self._norm(
-            alvo
-        )
-
-        # Exemplo direto:
-        #
-        # componente = MEST
-        # alvo = MEST
-
-        if componente == alvo:
-            return True
-
-        # Exemplo por sigla:
-        #
-        # componente = MAT
-        # componente_para_area[MAT] = MEST
-
-        return (
-            self.componente_para_area.get(
-                componente
-            )
-            ==
-            alvo
-        )
-
     def _criar_mapa_componente_area(
         self,
     ):
@@ -608,30 +1142,59 @@ class ColarDuplasHandler:
             in self.base.especialidades
         }
 
+    def _mapear_aulas_por_dia(
+        self,
+    ):
+
+        mapa = defaultdict(list)
+
+        for slot in (
+            self.base.slots
+        ):
+
+            mapa[
+                self._norm(
+                    slot.dia
+                )
+            ].append(
+                int(
+                    slot.aula
+                )
+            )
+
+        for dia in mapa:
+            mapa[dia].sort()
+
+        return dict(mapa)
+
     # ==================================================
-    # UTILITÁRIOS
+    # UTIL
     # ==================================================
+
+    def _ativo(
+        self,
+        valor,
+    ):
+
+        return (
+            self._norm(valor)
+            in self.VALORES_ATIVOS
+        )
 
     def _parse_slot(
         self,
         slot_id,
     ):
 
-        partes = (
-            slot_id.split("_")
-        )
-
-        dia = partes[0]
-
-        aula = int(
-            float(
-                partes[1]
-            )
-        )
+        dia, aula = str(
+            slot_id
+        ).split("_")
 
         return (
-            dia,
-            aula,
+            self._norm(dia),
+            int(
+                float(aula)
+            ),
         )
 
     def _norm(
@@ -642,11 +1205,9 @@ class ColarDuplasHandler:
         if valor is None:
             return ""
 
-        return (
-            str(valor)
-            .strip()
-            .upper()
-        )
+        return str(
+            valor
+        ).strip().upper()
 
     def _nome_seguro(
         self,

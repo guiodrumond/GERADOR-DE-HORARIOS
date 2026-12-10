@@ -42,6 +42,7 @@ from src.solver.diagnostics.planning_mapper import PlanningMapper
 # ==========================================================
 # PAINEL DE CAMADAS (LIGA / DESLIGA)
 # ==========================================================
+
 CAMADAS = {
     # Diagnóstico
     "PREFLIGHT": True,
@@ -60,20 +61,27 @@ CAMADAS = {
     "PLANEJAMENTO_INDIVIDUAL": False,
     "ATIVIDADES_AVULSAS": True,
     "MAX_DIAS": True,
-    "MAX_DIAS_FLEXIVEL": True,   # True = excesso vira penalidade, False = limite rígido
+    "MAX_DIAS_FLEXIVEL": True,
 
     # Objetivos
     "OBJ_COMPACTACAO_AREAS": False,
     "OBJ_COMPACTACAO_PROFESSORES": False,
 }
 
-# None = usa o tempo da planilha. Ex.: 600 para testes de 10 minutos.
+
+# None = usa o tempo da planilha.
+# Exemplo: 600 para testes de 10 minutos.
 TEMPO_MAX_TESTE = 600
 
-# Peso de cada dia acima do Max Dias (bem maior que os pesos de compactação)
+
+# Peso de cada dia acima do Max Dias.
 PESO_EXCESSO_DIAS = 10000
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s: %(message)s"
+)
 
 
 def ativa(nome):
@@ -84,10 +92,18 @@ def log_camadas():
     logging.info("=" * 60)
     logging.info("🎛️ CAMADAS DO MODELO")
     logging.info("=" * 60)
+
     for nome, ligada in CAMADAS.items():
-        logging.info(f"   {'🟢 ON ' if ligada else '🔴 OFF'} {nome}")
+        logging.info(
+            f" {'🟢 ON ' if ligada else '🔴 OFF'} {nome}"
+        )
+
     if TEMPO_MAX_TESTE:
-        logging.info(f"   ⏱️ Tempo máximo de teste: {TEMPO_MAX_TESTE}s")
+        logging.info(
+            f" ⏱️ Tempo máximo de teste: "
+            f"{TEMPO_MAX_TESTE}s"
+        )
+
     logging.info("=" * 60)
 
 
@@ -100,235 +116,668 @@ def mapear_dias_pa_pv(base):
             reuniao_vars={},
             plan_ind_vars={},
         )._mapear_fantasmas()
+
     except Exception:
-        logging.exception("❌ Não foi possível mapear os dias de PA/PV.")
+        logging.exception(
+            "❌ Não foi possível mapear "
+            "os dias de PA/PV."
+        )
         return None
 
 
 def diagnosticar_dias_travados(base):
     logging.info("=" * 60)
-    logging.info("📆 DIAS TRAVADOS POR PA/PV x MAX DIAS")
+    logging.info(
+        "📆 DIAS TRAVADOS POR PA/PV x MAX DIAS"
+    )
     logging.info("=" * 60)
 
     fantasmas = mapear_dias_pa_pv(base)
+
     if fantasmas is None:
         return
 
-    logging.info(f"   Professores com PA/PV mapeado: {len(fantasmas)}")
+    logging.info(
+        f" Professores com PA/PV mapeado: "
+        f"{len(fantasmas)}"
+    )
 
     criticos = 0
+
     for prof in base.professores:
-        nome = str(prof.nome).strip().upper()
-        travados = fantasmas.get(nome, set())
+
+        nome = (
+            str(prof.nome)
+            .strip()
+            .upper()
+        )
+
+        travados = fantasmas.get(
+            nome,
+            set()
+        )
+
         try:
-            max_dias = int(float(prof.max_dias))
+            max_dias = int(
+                float(prof.max_dias)
+            )
+
         except (TypeError, ValueError):
             continue
 
-        livres = max_dias - len(travados)
+        livres = (
+            max_dias
+            - len(travados)
+        )
+
         if livres <= 1:
+
             criticos += 1
+
             logging.warning(
-                f"   ⚠️ {nome}, Max Dias: {max_dias}, "
-                f"Travados por PA/PV: {sorted(travados)}, "
-                f"Livres p/ aulas e reuniões: {livres}"
+                f" ⚠️ {nome}, "
+                f"Max Dias: {max_dias}, "
+                f"Travados por PA/PV: "
+                f"{sorted(travados)}, "
+                f"Livres p/ aulas e reuniões: "
+                f"{livres}"
             )
 
     if criticos:
-        logging.warning(f"   Professores com 1 dia livre ou menos: {criticos}")
+
+        logging.warning(
+            f" Professores com 1 dia livre "
+            f"ou menos: {criticos}"
+        )
+
     else:
-        logging.info("   ✅ Nenhum professor com dias críticos.")
+
+        logging.info(
+            " ✅ Nenhum professor "
+            "com dias críticos."
+        )
+
     logging.info("=" * 60)
 
 
-def diagnosticar_dias_usados(base, grid, solver, reuniao_vars):
+def diagnosticar_dias_usados(
+    base,
+    grid,
+    solver,
+    reuniao_vars,
+):
     logging.info("=" * 60)
-    logging.info("📆 DIAS USADOS x MAX DIAS (aulas + reuniões + PA/PV)")
+    logging.info(
+        "📆 DIAS USADOS x MAX DIAS "
+        "(aulas + reuniões + PA/PV)"
+    )
     logging.info("=" * 60)
 
     dias_aulas = defaultdict(set)
     dias_reunioes = defaultdict(set)
     dias_pa_pv = defaultdict(set)
 
-    # 1. Aulas do horário gerado
+    # ==================================================
+    # 1. AULAS DO HORÁRIO GERADO
+    # ==================================================
+
     for turma in base.turmas:
+
         codigo = turma.codigo
+
         for slot in base.slots:
+
             try:
-                cell = grid.get(codigo, slot.dia, slot.aula)
-            except Exception:
-                cell = None
-            professor = getattr(cell, "professor", None) if cell else None
-            if professor:
-                dias_aulas[str(professor).strip().upper()].add(
-                    str(slot.dia).strip().upper()
+                cell = grid.get(
+                    codigo,
+                    slot.dia,
+                    slot.aula,
                 )
 
-    # 2. Reuniões alocadas, só para os convocados
-    if reuniao_vars:
-        diag = PlanningDiagnostics(base)
-        planos = {p.nome: p for p in getattr(base, "planejamentos", []) or []}
-        for nome, slots in reuniao_vars.items():
-            dias_ativos = {
-                slot_id.split("_")[0].strip().upper()
-                for slot_id, var in slots.items()
-                if solver.Value(var) == 1
-            }
-            plan = planos.get(nome)
-            if not plan:
-                continue
-            for prof in diag._participantes(plan):
-                dias_reunioes[prof] |= dias_ativos
+            except Exception:
+                cell = None
 
-    # 3. PA/PV do ano em que atua
-    fantasmas = mapear_dias_pa_pv(base) or {}
-    for prof, dias in fantasmas.items():
-        dias_pa_pv[str(prof).strip().upper()] |= {
-            str(d).strip().upper() for d in dias
+            professor = (
+                getattr(
+                    cell,
+                    "professor",
+                    None,
+                )
+                if cell
+                else None
+            )
+
+            if professor:
+
+                dias_aulas[
+                    str(professor)
+                    .strip()
+                    .upper()
+                ].add(
+                    str(slot.dia)
+                    .strip()
+                    .upper()
+                )
+
+    # ==================================================
+    # 2. REUNIÕES
+    # ==================================================
+
+    if reuniao_vars:
+
+        diag = PlanningDiagnostics(base)
+
+        planos = {
+            p.nome: p
+            for p in (
+                getattr(
+                    base,
+                    "planejamentos",
+                    []
+                )
+                or []
+            )
         }
 
-    # 4. Comparação com Max Dias
+        for nome, slots in (
+            reuniao_vars.items()
+        ):
+
+            dias_ativos = {
+                slot_id
+                .split("_")[0]
+                .strip()
+                .upper()
+
+                for slot_id, var
+                in slots.items()
+
+                if solver.Value(var) == 1
+            }
+
+            plan = planos.get(nome)
+
+            if not plan:
+                continue
+
+            for prof in (
+                diag._participantes(plan)
+            ):
+
+                dias_reunioes[
+                    prof
+                ] |= dias_ativos
+
+    # ==================================================
+    # 3. PA/PV
+    # ==================================================
+
+    fantasmas = (
+        mapear_dias_pa_pv(base)
+        or {}
+    )
+
+    for prof, dias in (
+        fantasmas.items()
+    ):
+
+        dias_pa_pv[
+            str(prof)
+            .strip()
+            .upper()
+        ] |= {
+            str(d)
+            .strip()
+            .upper()
+
+            for d in dias
+        }
+
+    # ==================================================
+    # 4. COMPARAÇÃO COM MAX DIAS
+    # ==================================================
+
     limites = {}
+
     for p in base.professores:
+
         try:
-            limites[str(p.nome).strip().upper()] = int(float(p.max_dias))
+            limites[
+                str(p.nome)
+                .strip()
+                .upper()
+            ] = int(
+                float(p.max_dias)
+            )
+
         except (TypeError, ValueError):
             continue
 
     estouros = 0
+
     for prof in sorted(limites):
+
         limite = limites[prof]
-        aulas = dias_aulas.get(prof, set())
-        reunioes = dias_reunioes.get(prof, set())
-        pa_pv = dias_pa_pv.get(prof, set())
-        total = aulas | reunioes | pa_pv
+
+        aulas = dias_aulas.get(
+            prof,
+            set()
+        )
+
+        reunioes = dias_reunioes.get(
+            prof,
+            set()
+        )
+
+        pa_pv = dias_pa_pv.get(
+            prof,
+            set()
+        )
+
+        total = (
+            aulas
+            | reunioes
+            | pa_pv
+        )
 
         if len(total) > limite:
+
             estouros += 1
+
             logging.warning(
-                f"   ⚠️ {prof}, Max Dias: {limite}, Usados: {len(total)} {sorted(total)}, "
-                f"Aulas: {sorted(aulas)}, Reuniões: {sorted(reunioes)}, PA/PV: {sorted(pa_pv)}"
+                f" ⚠️ {prof}, "
+                f"Max Dias: {limite}, "
+                f"Usados: {len(total)} "
+                f"{sorted(total)}, "
+                f"Aulas: {sorted(aulas)}, "
+                f"Reuniões: {sorted(reunioes)}, "
+                f"PA/PV: {sorted(pa_pv)}"
             )
 
     if estouros:
-        logging.warning(f"   Professores acima do Max Dias: {estouros} de {len(limites)}")
+
+        logging.warning(
+            f" Professores acima do Max Dias: "
+            f"{estouros} de {len(limites)}"
+        )
+
     else:
-        logging.info("   ✅ Nenhum professor passou do Max Dias nesta solução.")
+
+        logging.info(
+            " ✅ Nenhum professor passou "
+            "do Max Dias nesta solução."
+        )
+
     logging.info("=" * 60)
 
 
-def main(input_excel: str, target_turma: str):
-    logging.info("===== INICIANDO GERADOR DE HORÁRIOS =====")
+def main(
+    input_excel: str,
+    target_turma: str,
+):
+    logging.info(
+        "===== INICIANDO GERADOR DE HORÁRIOS ====="
+    )
+
     log_camadas()
 
-    # ======================================================
+    # ==================================================
     # 1. CARREGAMENTO
-    # ======================================================
-    loader = ExcelLoader(input_excel)
+    # ==================================================
+
+    loader = ExcelLoader(
+        input_excel
+    )
+
     base = loader.load()
-    loader.load_disponibilidade(base, input_excel)
-    BaseDadosValidator(base).validate()
 
-    # ======================================================
+    loader.load_disponibilidade(
+        base,
+        input_excel
+    )
+
+    BaseDadosValidator(
+        base
+    ).validate()
+
+    # ==================================================
     # 2. PREFLIGHT
-    # ======================================================
+    # ==================================================
+
     if ativa("PREFLIGHT"):
-        preflight = PreflightValidator(base=base)
-        problemas = preflight.validate()
+
+        preflight = PreflightValidator(
+            base=base
+        )
+
+        problemas = (
+            preflight.validate()
+        )
+
         preflight.log_report()
+
         if problemas:
-            logging.error("❌ Pré-validação falhou. O solver não será executado.")
+
+            logging.error(
+                "❌ Pré-validação falhou. "
+                "O solver não será executado."
+            )
+
             return
 
-    analise_atribuicao = PedagogicalPairsAnalyzer(base).analisar()
+    analise_atribuicao = (
+        PedagogicalPairsAnalyzer(
+            base
+        ).analisar()
+    )
 
-    if ativa("DIAG_DIAS_TRAVADOS"):
-        diagnosticar_dias_travados(base)
+    if ativa(
+        "DIAG_DIAS_TRAVADOS"
+    ):
+        diagnosticar_dias_travados(
+            base
+        )
 
-    # ======================================================
+    # ==================================================
     # 3. CONSTRUÇÃO DO MODELO
-    # ======================================================
-    base.blocos = PedagogicalBlockBuilder(base).build()
+    # ==================================================
 
-    # Mapeamento dos planejamentos coletivos
-    if ativa("MAPA_PLANEJAMENTO"):
-        reunioes_cabem = PlanningMapper(base).run()
-        if not reunioes_cabem and ativa("PLANEJAMENTO_COLETIVO"):
-            logging.error("❌ As reuniões não cabem nem sozinhas. O solver principal não será executado.")
+    base.blocos = (
+        PedagogicalBlockBuilder(
+            base
+        ).build()
+    )
+
+    # ==================================================
+    # MAPEAMENTO DOS PLANEJAMENTOS COLETIVOS
+    # ==================================================
+
+    if ativa(
+        "MAPA_PLANEJAMENTO"
+    ):
+
+        reunioes_cabem = (
+            PlanningMapper(
+                base
+            ).run()
+        )
+
+        if (
+            not reunioes_cabem
+            and ativa(
+                "PLANEJAMENTO_COLETIVO"
+            )
+        ):
+
+            logging.error(
+                "❌ As reuniões não cabem "
+                "nem sozinhas. "
+                "O solver principal "
+                "não será executado."
+            )
+
             return
 
-    # Diagnóstico de planejamento (roda mesmo com a camada desligada)
-    if ativa("DIAG_PLANEJAMENTO"):
-        impossiveis = PlanningDiagnostics(base).log_pre_solver()
-        if impossiveis and ativa("PLANEJAMENTO_COLETIVO"):
-            logging.error("❌ Planejamento impossível. O solver não será executado.")
+    # ==================================================
+    # DIAGNÓSTICO DE PLANEJAMENTO
+    # ==================================================
+
+    if ativa(
+        "DIAG_PLANEJAMENTO"
+    ):
+
+        impossiveis = (
+            PlanningDiagnostics(
+                base
+            ).log_pre_solver()
+        )
+
+        if (
+            impossiveis
+            and ativa(
+                "PLANEJAMENTO_COLETIVO"
+            )
+        ):
+
+            logging.error(
+                "❌ Planejamento impossível. "
+                "O solver não será executado."
+            )
+
             return
+
+    # ==================================================
+    # REGRAS PARAMETRIZADAS
+    # ==================================================
 
     regras = RuleParser().parse(
         base.restricoes,
         base.padroes_pedagogicos,
     )
 
-    model, variables = DecisionVariableBuilder(base).build()
+    # ==================================================
+    # DIAGNÓSTICO TEMPORÁRIO
+    # REGRAS DE MEST QUE CHEGARAM AO RULE ENGINE
+    # ==================================================
 
-    # ======================================================
+    print()
+    print(
+        "===== REGRAS MEST ====="
+    )
+
+    regras_mest = 0
+
+    for regra in regras:
+
+        if (
+            str(regra.alvo)
+            .strip()
+            .upper()
+            == "MEST"
+        ):
+
+            regras_mest += 1
+
+            print(
+                f"ALVO={regra.alvo} "
+                f"TIPO={regra.tipo} "
+                f"VALOR={regra.valor} "
+                f"ORIGEM={regra.regra_original}"
+            )
+
+    if regras_mest == 0:
+
+        print(
+            "Nenhuma regra MEST "
+            "chegou ao RuleParser."
+        )
+
+    print(
+        "======================="
+    )
+    print()
+
+    # ==================================================
+    # VARIÁVEIS
+    # ==================================================
+
+    model, variables = (
+        DecisionVariableBuilder(
+            base
+        ).build()
+    )
+
+    # ==================================================
     # 4. RESTRIÇÕES RÍGIDAS
-    # ======================================================
-    # Base obrigatória: sem ela não existe horário
-    BlockAssignmentConstraint(model, variables).build()
+    # ==================================================
 
-    if ativa("RULE_ENGINE"):
-        RuleEngine(model=model, variables=variables, base=base, regras=regras).build()
+    BlockAssignmentConstraint(
+        model,
+        variables
+    ).build()
 
-    if ativa("CONFLITO_TURMA"):
-        TurmaConflictConstraint(model, variables, base).build()
+    if ativa(
+        "RULE_ENGINE"
+    ):
 
-    if ativa("CONFLITO_PROFESSOR"):
-        ProfessorConflictConstraint(model, variables, base).build()
+        RuleEngine(
+            model=model,
+            variables=variables,
+            base=base,
+            regras=regras,
+        ).build()
 
-    if ativa("PARES_PEDAGOGICOS"):
-        PedagogicalPairsConstraint(model, variables, base).build()
+    if ativa(
+        "CONFLITO_TURMA"
+    ):
+
+        TurmaConflictConstraint(
+            model,
+            variables,
+            base
+        ).build()
+
+    if ativa(
+        "CONFLITO_PROFESSOR"
+    ):
+
+        ProfessorConflictConstraint(
+            model,
+            variables,
+            base
+        ).build()
+
+    if ativa(
+        "PARES_PEDAGOGICOS"
+    ):
+
+        PedagogicalPairsConstraint(
+            model,
+            variables,
+            base
+        ).build()
 
     reuniao_vars = {}
     plan_ind_vars = {}
 
-    if ativa("PLANEJAMENTO_COLETIVO"):
-        plan_constraint = PlanejamentoConstraint(model, variables, base, analise_atribuicao)
-        plan_constraint.build()
-        reuniao_vars = plan_constraint.reuniao_vars
+    # ==================================================
+    # PLANEJAMENTO COLETIVO
+    # ==================================================
 
-    if ativa("PLANEJAMENTO_INDIVIDUAL"):
-        plan_ind_window = PlanIndSlidingWindowConstraint(
-            model, variables, base, reuniao_vars=reuniao_vars
+    if ativa(
+        "PLANEJAMENTO_COLETIVO"
+    ):
+
+        plan_constraint = (
+            PlanejamentoConstraint(
+                model,
+                variables,
+                base,
+                analise_atribuicao
+            )
         )
-        plan_ind_window.build()
-        plan_ind_vars = plan_ind_window.plan_ind_vars
 
-    if ativa("ATIVIDADES_AVULSAS"):
-        AtividadesAvulsasConstraint(model, variables, base).build()
+        plan_constraint.build()
+
+        reuniao_vars = (
+            plan_constraint.reuniao_vars
+        )
+
+    # ==================================================
+    # PLANEJAMENTO INDIVIDUAL
+    # ==================================================
+
+    if ativa(
+        "PLANEJAMENTO_INDIVIDUAL"
+    ):
+
+        plan_ind_window = (
+            PlanIndSlidingWindowConstraint(
+                model,
+                variables,
+                base,
+                reuniao_vars=reuniao_vars,
+            )
+        )
+
+        plan_ind_window.build()
+
+        plan_ind_vars = (
+            plan_ind_window.plan_ind_vars
+        )
+
+    # ==================================================
+    # ATIVIDADES AVULSAS
+    # ==================================================
+
+    if ativa(
+        "ATIVIDADES_AVULSAS"
+    ):
+
+        AtividadesAvulsasConstraint(
+            model,
+            variables,
+            base
+        ).build()
+
+    # ==================================================
+    # MAX DIAS
+    # ==================================================
 
     max_dias_constraint = None
-    if ativa("MAX_DIAS"):
-        max_dias_constraint = MaxDiasConstraint(
+
+    if ativa(
+        "MAX_DIAS"
+    ):
+
+        max_dias_constraint = (
+            MaxDiasConstraint(
+                model,
+                variables,
+                base,
+                reuniao_vars=reuniao_vars,
+                plan_ind_vars=plan_ind_vars,
+                flexivel=ativa(
+                    "MAX_DIAS_FLEXIVEL"
+                ),
+            )
+        )
+
+        max_dias_constraint.build()
+
+    # ==================================================
+    # DISPONIBILIDADE
+    # ==================================================
+
+    if ativa(
+        "DISPONIBILIDADE"
+    ):
+
+        TeacherAvailabilityConstraint(
+            model,
+            variables,
+            base
+        ).build()
+
+    # ==================================================
+    # 5. OBJETIVOS
+    # ==================================================
+
+    objective_builder = (
+        ObjectiveBuilder(
             model,
             variables,
             base,
-            reuniao_vars=reuniao_vars,
-            plan_ind_vars=plan_ind_vars,
-            flexivel=ativa("MAX_DIAS_FLEXIVEL"),
+            regras
         )
-        max_dias_constraint.build()
+    )
 
-    if ativa("DISPONIBILIDADE"):
-        TeacherAvailabilityConstraint(model, variables, base).build()
-
-    # ======================================================
-    # 5. OBJETIVOS
-    # ======================================================
-    objective_builder = ObjectiveBuilder(model, variables, base, regras)
     usar_objetivo = False
 
-    if ativa("OBJ_COMPACTACAO_AREAS"):
+    if ativa(
+        "OBJ_COMPACTACAO_AREAS"
+    ):
+
         AreaCompactnessObjective(
             model=model,
             variables=variables,
@@ -336,9 +785,13 @@ def main(input_excel: str, target_turma: str):
             regras=regras,
             objective_builder=objective_builder,
         ).build()
+
         usar_objetivo = True
 
-    if ativa("OBJ_COMPACTACAO_PROFESSORES"):
+    if ativa(
+        "OBJ_COMPACTACAO_PROFESSORES"
+    ):
+
         TeacherCompactnessObjective(
             model=model,
             variables=variables,
@@ -348,81 +801,228 @@ def main(input_excel: str, target_turma: str):
             reuniao_vars=reuniao_vars,
             plan_ind_vars=plan_ind_vars,
         ).build()
+
         usar_objetivo = True
 
-    # Penalidade de excesso de dias (Max Dias flexível)
-    if max_dias_constraint and max_dias_constraint.flexivel and max_dias_constraint.excessos:
-        for prof, info in max_dias_constraint.excessos.items():
+    # ==================================================
+    # PENALIDADE DE EXCESSO DE DIAS
+    # ==================================================
+
+    if (
+        max_dias_constraint
+        and max_dias_constraint.flexivel
+        and max_dias_constraint.excessos
+    ):
+
+        for prof, info in (
+            max_dias_constraint
+            .excessos
+            .items()
+        ):
+
             objective_builder.add_term(
                 expression=info["var"],
                 peso=-PESO_EXCESSO_DIAS,
-                descricao=f"EXCESSO DIAS {prof}",
+                descricao=(
+                    f"EXCESSO DIAS {prof}"
+                ),
             )
+
         usar_objetivo = True
+
         logging.info(
-            f"⚖️ Penalidade de excesso de dias aplicada a "
-            f"{len(max_dias_constraint.excessos)} professores (peso {PESO_EXCESSO_DIAS})."
+            f"⚖️ Penalidade de excesso "
+            f"de dias aplicada a "
+            f"{len(max_dias_constraint.excessos)} "
+            f"professores "
+            f"(peso {PESO_EXCESSO_DIAS})."
         )
 
     if usar_objetivo:
+
         objective_builder.build()
         objective_builder.imprimir_resumo()
+
     else:
-        logging.info("🎯 Nenhum objetivo ativo: o solver buscará apenas um horário válido.")
 
-    # ======================================================
+        logging.info(
+            "🎯 Nenhum objetivo ativo: "
+            "o solver buscará apenas "
+            "um horário válido."
+        )
+
+    # ==================================================
     # 6. SOLVER
-    # ======================================================
-    config = dict(getattr(base, "config", {}) or {})
+    # ==================================================
+
+    config = dict(
+        getattr(
+            base,
+            "config",
+            {}
+        )
+        or {}
+    )
+
     if TEMPO_MAX_TESTE:
-        config["MAX_TIME_SECONDS"] = TEMPO_MAX_TESTE
 
-    scheduler = Scheduler(model, config=config)
+        config[
+            "MAX_TIME_SECONDS"
+        ] = TEMPO_MAX_TESTE
 
-    def rodar_animacao(evento):
+    scheduler = Scheduler(
+        model,
+        config=config
+    )
+
+    def rodar_animacao(
+        evento
+    ):
+
         with tqdm(
             total=0,
             desc="🧠 O Solver está pensando",
-            bar_format="{desc}, ⏳ Tempo decorrido: {elapsed}",
+            bar_format=(
+                "{desc}, "
+                "⏳ Tempo decorrido: {elapsed}"
+            ),
         ) as pbar:
+
             while not evento.is_set():
+
                 time.sleep(1)
                 pbar.update(1)
 
-    parar_evento = threading.Event()
-    t_animacao = threading.Thread(target=rodar_animacao, args=(parar_evento,))
+    parar_evento = (
+        threading.Event()
+    )
+
+    t_animacao = (
+        threading.Thread(
+            target=rodar_animacao,
+            args=(
+                parar_evento,
+            )
+        )
+    )
+
     t_animacao.start()
 
     inicio = time.time()
+
     try:
-        solver, status = scheduler.solve()
+
+        solver, status = (
+            scheduler.solve()
+        )
+
     finally:
+
         parar_evento.set()
         t_animacao.join()
-    tempo_decorrido = time.time() - inicio
 
-    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        logging.error(f"Não foi possível encontrar uma solução. STATUS: {status}")
+    tempo_decorrido = (
+        time.time()
+        - inicio
+    )
+
+    if status not in (
+        cp_model.OPTIMAL,
+        cp_model.FEASIBLE,
+    ):
+
+        logging.error(
+            f"Não foi possível encontrar "
+            f"uma solução. STATUS: {status}"
+        )
+
         logging.error(
             "Camadas desligadas neste teste: "
-            + (", ".join(n for n, v in CAMADAS.items() if not v) or "nenhuma")
+            + (
+                ", ".join(
+                    n
+                    for n, v
+                    in CAMADAS.items()
+                    if not v
+                )
+                or "nenhuma"
+            )
         )
+
         return
 
-    logging.info(f"✅ Solução encontrada ({status}) em {tempo_decorrido:.1f}s")
+    logging.info(
+        f"✅ Solução encontrada "
+        f"({status}) em "
+        f"{tempo_decorrido:.1f}s"
+    )
 
-    # Excessos de dias (modo flexível)
-    if max_dias_constraint and max_dias_constraint.flexivel:
-        max_dias_constraint.log_excessos(solver)
+    # ==================================================
+    # EXCESSOS DE DIAS
+    # ==================================================
 
-    # Reuniões alocadas e professores participantes
-    if ativa("DIAG_PLANEJAMENTO") and reuniao_vars:
-        PlanningDiagnostics(base).log_pos_solver(solver, reuniao_vars)
+    if (
+        max_dias_constraint
+        and max_dias_constraint.flexivel
+    ):
 
-    # ======================================================
+        max_dias_constraint.log_excessos(
+            solver
+        )
+
+    # ==================================================
+    # PLANEJAMENTOS ALOCADOS
+    # ==================================================
+
+    if (
+        ativa(
+            "DIAG_PLANEJAMENTO"
+        )
+        and reuniao_vars
+    ):
+
+        PlanningDiagnostics(
+            base
+        ).log_pos_solver(
+            solver,
+            reuniao_vars
+        )
+
+    # ==================================================
     # 7. RELATÓRIOS E EXPORTAÇÃO
-    # ======================================================
-    schedule = ScheduleBuilder(base=base, variables=variables, solver=solver).build()
+    # ==================================================
+
+    schedule = ScheduleBuilder(
+        base=base,
+        variables=variables,
+        solver=solver,
+    ).build()
+
+    print("\n===== BLOCOS MAT DO ADONIAS =====")
+
+    for bloco in base.blocos:
+        if not bloco.id.startswith((
+            "1MMD01_MAT_",
+            "1MMD02_MAT_",
+            "1MMD03_MAT_",
+            "1MMD04_MAT_",
+        )):
+            continue
+
+        slot_escolhido = None
+
+        for slot_id, var in variables[bloco.id].items():
+            if solver.BooleanValue(var):
+                slot_escolhido = slot_id
+                break
+
+        print(
+            f"{bloco.id} -> "
+            f"{slot_escolhido} "
+            f"(tamanho={bloco.tamanho})"
+        )
+
+    print("================================\n")
 
     grid = GridBuilder(
         schedule,
@@ -432,9 +1032,24 @@ def main(input_excel: str, target_turma: str):
         variables=variables,
     ).build()
 
-    # Dias realmente usados por professor (depende do grid)
-    if ativa("DIAG_DIAS_USADOS"):
-        diagnosticar_dias_usados(base, grid, solver, reuniao_vars)
+    # ==================================================
+    # DIAGNÓSTICO DE DIAS USADOS
+    # ==================================================
+
+    if ativa(
+        "DIAG_DIAS_USADOS"
+    ):
+
+        diagnosticar_dias_usados(
+            base,
+            grid,
+            solver,
+            reuniao_vars
+        )
+
+    # ==================================================
+    # RELATÓRIO DE PARES
+    # ==================================================
 
     PedagogicalPairsReporter(
         solver=solver,
@@ -443,35 +1058,113 @@ def main(input_excel: str, target_turma: str):
         analise_previa=analise_atribuicao,
     ).print_report()
 
-    area_reporter = AreaGroupingReporter(solver=solver, variables=variables, base=base)
+    # ==================================================
+    # RELATÓRIO DE AGRUPAMENTO DE ÁREAS
+    # ==================================================
+
+    area_reporter = (
+        AreaGroupingReporter(
+            solver=solver,
+            variables=variables,
+            base=base
+        )
+    )
+
     area_reporter.print_report()
-    estatisticas = area_reporter.get_stats() if hasattr(area_reporter, "get_stats") else {}
 
-    print(f"\n===== AMOSTRA DE HORÁRIO: {target_turma} =====")
-    GridPrinter.print_turma(grid, target_turma)
+    estatisticas = (
+        area_reporter.get_stats()
+        if hasattr(
+            area_reporter,
+            "get_stats"
+        )
+        else {}
+    )
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    caminho_saida = f"outputs/horario_gerado_{timestamp}.xlsx"
+    # ==================================================
+    # AMOSTRA DE HORÁRIO
+    # ==================================================
+
+    print(
+        f"\n===== AMOSTRA DE HORÁRIO: "
+        f"{target_turma} ====="
+    )
+
+    GridPrinter.print_turma(
+        grid,
+        target_turma
+    )
+
+    # ==================================================
+    # EXPORTAÇÃO
+    # ==================================================
+
+    timestamp = (
+        datetime.now()
+        .strftime(
+            "%Y%m%d_%H%M%S"
+        )
+    )
+
+    caminho_saida = (
+        f"outputs/"
+        f"horario_gerado_"
+        f"{timestamp}.xlsx"
+    )
 
     try:
+
         ExcelExporter(
             base=base,
             solver=solver,
             tempo_decorrido=tempo_decorrido,
             analise_areas=estatisticas,
-        ).export(grid=grid, caminho_saida=caminho_saida)
-        logging.info(f"✅ Arquivo Excel exportado: {caminho_saida}")
+        ).export(
+            grid=grid,
+            caminho_saida=caminho_saida
+        )
+
+        logging.info(
+            f"✅ Arquivo Excel exportado: "
+            f"{caminho_saida}"
+        )
+
     except Exception:
-        logging.exception("Erro crítico ao exportar o Excel.")
+
+        logging.exception(
+            "Erro crítico ao exportar o Excel."
+        )
+
         return
 
-    logging.info("===== PROCESSO FINALIZADO COM SUCESSO =====")
+    logging.info(
+        "===== PROCESSO FINALIZADO "
+        "COM SUCESSO ====="
+    )
 
 
 if __name__ == "__main__":
+
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", type=str, default="excel/GERADOR_DE_HORARIOS.xlsx")
-    parser.add_argument("--turma", type=str, default="1ADM01")
+
+    parser.add_argument(
+        "--input",
+        type=str,
+        default=(
+            "excel/"
+            "GERADOR_DE_HORARIOS.xlsx"
+        ),
+    )
+
+    parser.add_argument(
+        "--turma",
+        type=str,
+        default="1ADM01",
+    )
+
     args = parser.parse_args()
 
-    main(input_excel=args.input, target_turma=args.turma)
+    main(
+        input_excel=args.input,
+        target_turma=args.turma,
+    )
