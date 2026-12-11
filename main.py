@@ -56,22 +56,22 @@ CAMADAS = {
     "CONFLITO_TURMA": True,
     "CONFLITO_PROFESSOR": True,
     "PARES_PEDAGOGICOS": True,
-    "DISPONIBILIDADE": False,
-    "PLANEJAMENTO_COLETIVO": False,
-    "PLANEJAMENTO_INDIVIDUAL": False,
+    "DISPONIBILIDADE": True,
+    "PLANEJAMENTO_COLETIVO": True,
+    "PLANEJAMENTO_INDIVIDUAL": True,
     "ATIVIDADES_AVULSAS": True,
     "MAX_DIAS": True,
     "MAX_DIAS_FLEXIVEL": True,
 
     # Objetivos
-    "OBJ_COMPACTACAO_AREAS": False,
-    "OBJ_COMPACTACAO_PROFESSORES": False,
+    "OBJ_COMPACTACAO_AREAS": True,
+    "OBJ_COMPACTACAO_PROFESSORES": True,
 }
 
 
 # None = usa o tempo da planilha.
 # Exemplo: 600 para testes de 10 minutos.
-TEMPO_MAX_TESTE = 600
+TEMPO_MAX_TESTE = 72000
 
 
 # Peso de cada dia acima do Max Dias.
