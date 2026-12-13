@@ -15,21 +15,66 @@ class ExcelStyles:
     BORDER_COLOR = "DDDDDD"
 
     AREA_COLORS = {
-        "MEST": {"bg": "D6EAF8", "font": "2874A6"},
-        "CNST": {"bg": "D5F5E3", "font": "1E8449"},
-        "CHSA": {"bg": "FADBD8", "font": "943126"},
-        "LEST": {"bg": "FFE6CC", "font": "935116"},
-        "FTP": {"bg": "E8DAEF", "font": "6C3483"},
-        "PV": {"bg": "D1F2EB", "font": "117A65"},
-        "PA": {"bg": "E5E7E9", "font": "5D6D7A"},
-        "PROJ": {"bg": "E5E7E9", "font": "5D6D7A"},
-        "PLANEJAMENTO": {"bg": "C6E0B4", "font": "385723"},
-        "ATIVIDADE": {"bg": "F9E79F", "font": "7D6608"},
-        "DEFAULT": {"bg": "F2F4F4", "font": "7F8C8D"}
+        "MEST": {
+            "bg": "D6EAF8",
+            "font": "2874A6",
+        },
+        "CNST": {
+            "bg": "D5F5E3",
+            "font": "1E8449",
+        },
+        "CHSA": {
+            "bg": "FADBD8",
+            "font": "943126",
+        },
+        "LEST": {
+            "bg": "FFE6CC",
+            "font": "935116",
+        },
+        "FTP": {
+            "bg": "E8DAEF",
+            "font": "6C3483",
+        },
+        "PV": {
+            "bg": "D1F2EB",
+            "font": "117A65",
+        },
+        "PA": {
+            "bg": "E5E7E9",
+            "font": "5D6D7A",
+        },
+        "PROJ": {
+            "bg": "E5E7E9",
+            "font": "5D6D7A",
+        },
+        "PLANEJAMENTO": {
+            "bg": "C6E0B4",
+            "font": "385723",
+        },
+        "ATIVIDADE": {
+            "bg": "F9E79F",
+            "font": "7D6608",
+        },
+
+        # Indisponibilidade do professor.
+        #
+        # Fundo rosa suave para ficar visível
+        # sem competir com aulas e atividades.
+        "INDISPONIVEL": {
+            "bg": "FCE8E8",
+            "font": "B85450",
+        },
+
+        "DEFAULT": {
+            "bg": "F2F4F4",
+            "font": "7F8C8D",
+        },
     }
 
     @classmethod
-    def thin_border(cls):
+    def thin_border(
+        cls,
+    ):
 
         side = Side(
             style="thin",
@@ -44,7 +89,9 @@ class ExcelStyles:
         )
 
     @classmethod
-    def title_fill(cls):
+    def title_fill(
+        cls,
+    ):
 
         return PatternFill(
             fill_type="solid",
@@ -52,7 +99,9 @@ class ExcelStyles:
         )
 
     @classmethod
-    def header_fill(cls):
+    def header_fill(
+        cls,
+    ):
 
         return PatternFill(
             fill_type="solid",
@@ -60,7 +109,9 @@ class ExcelStyles:
         )
 
     @classmethod
-    def empty_fill(cls):
+    def empty_fill(
+        cls,
+    ):
 
         return PatternFill(
             fill_type="solid",
@@ -81,8 +132,12 @@ class ExcelStyles:
 
             cor = cls.AREA_COLORS.get(
                 area.upper(),
-                cls.AREA_COLORS["DEFAULT"],
-            )["bg"]
+                cls.AREA_COLORS[
+                    "DEFAULT"
+                ],
+            )[
+                "bg"
+            ]
 
         return PatternFill(
             fill_type="solid",
@@ -101,7 +156,9 @@ class ExcelStyles:
             size=14,
         )
 
-        cell.fill = cls.title_fill()
+        cell.fill = (
+            cls.title_fill()
+        )
 
         cell.alignment = Alignment(
             horizontal="center",
@@ -119,14 +176,18 @@ class ExcelStyles:
             color="FFFFFF",
         )
 
-        cell.fill = cls.header_fill()
+        cell.fill = (
+            cls.header_fill()
+        )
 
         cell.alignment = Alignment(
             horizontal="center",
             vertical="center",
         )
 
-        cell.border = cls.thin_border()
+        cell.border = (
+            cls.thin_border()
+        )
 
     @classmethod
     def apply_body(
@@ -140,17 +201,37 @@ class ExcelStyles:
         is_bold = False
 
         if texto:
+
             if area:
-                estilo = cls.AREA_COLORS.get(
-                    area.upper(), 
-                    cls.AREA_COLORS["DEFAULT"]
+
+                estilo = (
+                    cls.AREA_COLORS.get(
+                        area.upper(),
+                        cls.AREA_COLORS[
+                            "DEFAULT"
+                        ],
+                    )
                 )
-                font_color = estilo["font"]
+
+                font_color = (
+                    estilo[
+                        "font"
+                    ]
+                )
+
                 is_bold = True
 
-            cell.fill = cls.area_fill(area)
+            cell.fill = (
+                cls.area_fill(
+                    area
+                )
+            )
+
         else:
-            cell.fill = cls.empty_fill()
+
+            cell.fill = (
+                cls.empty_fill()
+            )
 
         cell.font = Font(
             bold=is_bold,
@@ -163,7 +244,9 @@ class ExcelStyles:
             wrap_text=True,
         )
 
-        cell.border = cls.thin_border()
+        cell.border = (
+            cls.thin_border()
+        )
 
     @classmethod
     def apply_aula_cell(
@@ -176,11 +259,15 @@ class ExcelStyles:
             color="FFFFFF",
         )
 
-        cell.fill = cls.header_fill()
+        cell.fill = (
+            cls.header_fill()
+        )
 
         cell.alignment = Alignment(
             horizontal="center",
             vertical="center",
         )
 
-        cell.border = cls.thin_border()
+        cell.border = (
+            cls.thin_border()
+        )

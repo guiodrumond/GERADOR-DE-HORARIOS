@@ -20,10 +20,21 @@ class ColarDuplasHandler:
     5. Cada colagem une dois blocos de tamanho 2, formando quatro
        aulas consecutivas para o professor.
     6. A escolha pode usar qualquer combinação A/B dos blocos.
-    7. Nas turmas que participarem da colagem:
-       CHSA + CNST + LEST >= 2 padrões contínuos satisfeitos.
-    8. Nas demais turmas gerenciadas:
-       CHSA + CNST + LEST >= 3.
+
+    Integração opcional com BLOCO_CONTINUO_MINIMO:
+
+    7. Se CHSA, CNST e LEST possuírem BLOCO_CONTINUO_MINIMO > 0:
+       - nas turmas que participarem da colagem:
+         CHSA + CNST + LEST >= 2 padrões contínuos satisfeitos;
+       - nas demais turmas gerenciadas:
+         CHSA + CNST + LEST >= 3.
+
+    8. Se CHSA, CNST e LEST estiverem com
+       BLOCO_CONTINUO_MINIMO <= 0:
+       - nenhuma variável de satisfação contínua é criada;
+       - nenhuma janela contínua é criada por este handler;
+       - COLAR_DUPLAS funciona independentemente das áreas.
+
     9. FTP BLOCO4 não é flexibilizado.
 
     A variável de candidato representa uma ESCOLHA pedagógica.
@@ -91,9 +102,14 @@ class ColarDuplasHandler:
     # REGRA PRINCIPAL
     # ==================================================
 
-    def apply(self, regra):
+    def apply(
+        self,
+        regra,
+    ):
 
-        if not self._ativo(regra.valor):
+        if not self._ativo(
+            regra.valor
+        ):
             return 0
 
         alvo = self._norm(
@@ -122,18 +138,19 @@ class ColarDuplasHandler:
         }
 
         if not estrutura:
+
             logging.info(
                 "COLAR_DUPLAS %s: nenhum professor "
                 "elegível encontrado.",
                 alvo,
             )
+
             return 0
 
-        # Todos os candidatos que envolvem determinada turma.
-        # Isso permitirá construir participa[turma].
-        candidatos_por_turma = defaultdict(list)
-
         professores_aplicados = 0
+
+        # Todos os candidatos que envolvem determinada turma.
+        candidatos_por_turma = defaultdict(list)
 
         # ==================================================
         # 1. CANDIDATOS DE COLAGEM
@@ -152,6 +169,7 @@ class ColarDuplasHandler:
             )
 
             if not candidatos:
+
                 raise ValueError(
                     f"COLAR_DUPLAS = S para {alvo}, "
                     f"mas o professor {professor} "
@@ -164,7 +182,7 @@ class ColarDuplasHandler:
             ]
 
             # Cada professor elegível terá exatamente
-            # UMA ocorrência de COLAR_DUPLAS.
+            # UMA ocorrência escolhida de COLAR_DUPLAS.
             self.model.AddExactlyOne(
                 vars_candidatos
             )
@@ -198,13 +216,103 @@ class ColarDuplasHandler:
             )
 
         # ==================================================
-        # 2. TURMAS GERENCIADAS
+        # 2. VERIFICA SE EXISTE CONTINUIDADE ATIVA
         # ==================================================
         #
-        # Incluímos todas as turmas desses professores,
-        # inclusive aquelas que não forem escolhidas.
+        # BLOCO_CONTINUO_MINIMO <= 0 significa DESLIGADO.
         #
-        # Nas escolhidas:
+        # Se todas estiverem desligadas, COLAR_DUPLAS termina
+        # aqui. Não criamos nenhuma BoolVar de participação,
+        # satisfação ou janela contínua.
+        # ==================================================
+
+        minimos_continuos = {}
+
+        for area in self.AREAS_CONTINUAS:
+
+            minimo = (
+                self._valor_bloco_continuo_minimo(
+                    area
+                )
+            )
+
+            if (
+                minimo is not None
+                and minimo > 0
+            ):
+                minimos_continuos[
+                    area
+                ] = minimo
+
+        if not minimos_continuos:
+
+            logging.info(
+                "COLAR_DUPLAS %s: aplicado a %s "
+                "professor(es). "
+                "BLOCO_CONTINUO_MINIMO de "
+                "CHSA/CNST/LEST está desativado; "
+                "nenhuma integração com áreas foi criada.",
+                alvo,
+                professores_aplicados,
+            )
+
+            return professores_aplicados
+
+        # ==================================================
+        # 3. CONFIGURAÇÃO PARCIAL DE CONTINUIDADE
+        # ==================================================
+        #
+        # A regra 3 -> 2 pressupõe exatamente:
+        #
+        # CHSA
+        # CNST
+        # LEST
+        #
+        # Se somente uma ou duas estiverem ativas,
+        # não aplicamos a flexibilização conjunta.
+        #
+        # O próprio BlockContinuousHandler tratará
+        # normalmente as regras que estiverem ativas.
+        # ==================================================
+
+        areas_ativas = set(
+            minimos_continuos.keys()
+        )
+
+        areas_esperadas = set(
+            self.AREAS_CONTINUAS
+        )
+
+        if areas_ativas != areas_esperadas:
+
+            logging.info(
+                "COLAR_DUPLAS %s: aplicado a %s "
+                "professor(es). "
+                "Integração 2-de-3 com áreas não aplicada, "
+                "pois apenas estas áreas possuem "
+                "BLOCO_CONTINUO_MINIMO ativo: %s.",
+                alvo,
+                professores_aplicados,
+                ", ".join(
+                    sorted(
+                        areas_ativas
+                    )
+                ),
+            )
+
+            return professores_aplicados
+
+        # ==================================================
+        # 4. TURMAS GERENCIADAS
+        # ==================================================
+        #
+        # Chegamos aqui somente se:
+        #
+        # CHSA_BLOCO_CONTINUO_MINIMO > 0
+        # CNST_BLOCO_CONTINUO_MINIMO > 0
+        # LEST_BLOCO_CONTINUO_MINIMO > 0
+        #
+        # Nas turmas escolhidas:
         #     2 de 3 blocos contínuos.
         #
         # Nas não escolhidas:
@@ -216,12 +324,13 @@ class ColarDuplasHandler:
         for turmas_blocos in (
             estrutura.values()
         ):
+
             turmas_gerenciadas.update(
                 turmas_blocos.keys()
             )
 
         # ==================================================
-        # 3. VARIÁVEL PARTICIPA[turma]
+        # 5. VARIÁVEL PARTICIPA[turma]
         # ==================================================
 
         for turma in sorted(
@@ -262,21 +371,7 @@ class ColarDuplasHandler:
             ] = participa
 
         # ==================================================
-        # 4. SATISFAÇÃO DOS BLOCOS CONTÍNUOS
-        # ==================================================
-        #
-        # Para cada turma gerenciada, criamos:
-        #
-        # satisfeito_CHSA
-        # satisfeito_CNST
-        # satisfeito_LEST
-        #
-        # e então:
-        #
-        # H + C + L >= 3 - participa
-        #
-        # participa = 0 -> >= 3
-        # participa = 1 -> >= 2
+        # 6. SATISFAÇÃO DOS BLOCOS CONTÍNUOS
         # ==================================================
 
         for turma in sorted(
@@ -290,13 +385,10 @@ class ColarDuplasHandler:
             ):
 
                 minimo = (
-                    self._valor_bloco_continuo_minimo(
+                    minimos_continuos[
                         area
-                    )
+                    ]
                 )
-
-                if minimo is None:
-                    continue
 
                 satisfeito = (
                     self._criar_satisfacao_continua(
@@ -313,22 +405,6 @@ class ColarDuplasHandler:
             self.satisfacao_continua[
                 turma
             ] = satisfacoes
-
-            # A flexibilização 3 -> 2 pressupõe
-            # exatamente as três áreas pedagógicas.
-            ausentes = [
-                area
-                for area in self.AREAS_CONTINUAS
-                if area not in satisfacoes
-            ]
-
-            if ausentes:
-                raise ValueError(
-                    f"COLAR_DUPLAS: faltam regras "
-                    f"BLOCO_CONTINUO_MINIMO para "
-                    f"{', '.join(ausentes)} "
-                    f"na turma {turma}."
-                )
 
             h = satisfacoes["CHSA"]
             c = satisfacoes["CNST"]
@@ -347,6 +423,7 @@ class ColarDuplasHandler:
             #
             # participante:
             #     H + C + L >= 2
+
             self.model.Add(
                 h + c + l
                 >=
@@ -622,6 +699,7 @@ class ColarDuplasHandler:
                     )
 
                     if bloco not in lista:
+
                         lista.append(
                             bloco
                         )
@@ -692,6 +770,7 @@ class ColarDuplasHandler:
                     especialidade_prof
                 ) == alvo
             ):
+
                 resultado.add(
                     nome
                 )
@@ -717,6 +796,7 @@ class ColarDuplasHandler:
         )
 
         if not blocos:
+
             raise ValueError(
                 f"COLAR_DUPLAS: não existem "
                 f"blocos de {alvo} "
@@ -791,6 +871,7 @@ class ColarDuplasHandler:
                 )
 
         if not janelas:
+
             raise ValueError(
                 f"COLAR_DUPLAS: nenhuma "
                 f"janela contínua possível para "
@@ -853,8 +934,7 @@ class ColarDuplasHandler:
                 ):
                     return None
 
-        # Depois verifica PADROES_PEDAGOGICOS,
-        # caso a regra seja migrada para lá.
+        # Depois verifica PADROES_PEDAGOGICOS.
         for padrao in getattr(
             self.base,
             "padroes_pedagogicos",
@@ -902,10 +982,14 @@ class ColarDuplasHandler:
             self.base.blocos
         ):
 
-            if self._norm(
-                bloco.turma
-            ) != self._norm(
-                turma
+            if (
+                self._norm(
+                    bloco.turma
+                )
+                !=
+                self._norm(
+                    turma
+                )
             ):
                 continue
 
@@ -913,6 +997,7 @@ class ColarDuplasHandler:
                 bloco,
                 alvo,
             ):
+
                 resultado.append(
                     bloco
                 )
@@ -924,17 +1009,6 @@ class ColarDuplasHandler:
         componente,
         alvo,
     ):
-        """
-        Verifica se uma especialidade/componente
-        pertence diretamente ao alvo ou à área alvo.
-
-        Exemplo:
-            componente = MAT
-            alvo = MEST
-
-        Retorna True quando o mapa de especialidades
-        indicar MAT -> MEST.
-        """
 
         componente = self._norm(
             componente
@@ -1163,9 +1237,12 @@ class ColarDuplasHandler:
             )
 
         for dia in mapa:
+
             mapa[dia].sort()
 
-        return dict(mapa)
+        return dict(
+            mapa
+        )
 
     # ==================================================
     # UTIL
@@ -1177,7 +1254,9 @@ class ColarDuplasHandler:
     ):
 
         return (
-            self._norm(valor)
+            self._norm(
+                valor
+            )
             in self.VALORES_ATIVOS
         )
 
@@ -1191,9 +1270,13 @@ class ColarDuplasHandler:
         ).split("_")
 
         return (
-            self._norm(dia),
+            self._norm(
+                dia
+            ),
             int(
-                float(aula)
+                float(
+                    aula
+                )
             ),
         )
 
@@ -1205,9 +1288,13 @@ class ColarDuplasHandler:
         if valor is None:
             return ""
 
-        return str(
-            valor
-        ).strip().upper()
+        return (
+            str(
+                valor
+            )
+            .strip()
+            .upper()
+        )
 
     def _nome_seguro(
         self,
@@ -1215,7 +1302,9 @@ class ColarDuplasHandler:
     ):
 
         return (
-            str(texto)
+            str(
+                texto
+            )
             .replace(" ", "_")
             .replace("+", "_")
             .replace("-", "_")

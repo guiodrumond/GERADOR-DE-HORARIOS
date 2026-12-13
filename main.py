@@ -12,38 +12,79 @@ from src.data.loader import ExcelLoader
 from src.data.validators import BaseDadosValidator
 from src.data.analyzer import PedagogicalPairsAnalyzer
 from src.builder.pedagogical_blocks import PedagogicalBlockBuilder
+
 from src.solver.variables import DecisionVariableBuilder
+
 from src.solver.rules.parser import RuleParser
 from src.solver.rules.engine import RuleEngine
-from src.solver.constraints.block_assignment_constraint import BlockAssignmentConstraint
-from src.solver.constraints.class_conflict_constraint import TurmaConflictConstraint
-from src.solver.constraints.professor_conflict_constraint import ProfessorConflictConstraint
-from src.solver.constraints.teacher_availability_constraint import TeacherAvailabilityConstraint
-from src.solver.constraints.pedagogical_pairs_constraint import PedagogicalPairsConstraint
-from src.solver.constraints.planejamento_constraint import PlanejamentoConstraint
-from src.solver.constraints.atividades_avulsas_constraint import AtividadesAvulsasConstraint
-from src.solver.constraints.max_dias_constraint import MaxDiasConstraint
-from src.solver.constraints.plan_ind_sliding_window_constraint import PlanIndSlidingWindowConstraint
+
+from src.solver.constraints.block_assignment_constraint import (
+    BlockAssignmentConstraint,
+)
+from src.solver.constraints.class_conflict_constraint import (
+    TurmaConflictConstraint,
+)
+from src.solver.constraints.professor_conflict_constraint import (
+    ProfessorConflictConstraint,
+)
+from src.solver.constraints.teacher_availability_constraint import (
+    TeacherAvailabilityConstraint,
+)
+from src.solver.constraints.pedagogical_pairs_constraint import (
+    PedagogicalPairsConstraint,
+)
+from src.solver.constraints.planejamento_constraint import (
+    PlanejamentoConstraint,
+)
+from src.solver.constraints.atividades_avulsas_constraint import (
+    AtividadesAvulsasConstraint,
+)
+from src.solver.constraints.max_dias_constraint import (
+    MaxDiasConstraint,
+)
+from src.solver.constraints.carga_horaria_constraint import (
+    CargaHorariaConstraint,
+)
+
 from src.solver.scheduler import Scheduler
+
 from src.scheduling.schedule_builder import ScheduleBuilder
 from src.scheduling.grid_builder import GridBuilder
 from src.scheduling.grid_printer import GridPrinter
+from src.scheduling.pedagogical_reporter import (
+    PedagogicalPairsReporter,
+)
+from src.scheduling.area_grouping_reporter import (
+    AreaGroupingReporter,
+)
+
 from src.export.excel_exporter import ExcelExporter
+
 from src.solver.objectives.objective_builder import ObjectiveBuilder
-from src.solver.objectives.area_compactness_objective import AreaCompactnessObjective
-from src.solver.objectives.teacher_compactness_objective import TeacherCompactnessObjective
-from src.scheduling.pedagogical_reporter import PedagogicalPairsReporter
-from src.scheduling.area_grouping_reporter import AreaGroupingReporter
-from src.solver.diagnostics.preflight_validator import PreflightValidator
-from src.solver.diagnostics.planning_diagnostics import PlanningDiagnostics
-from src.solver.diagnostics.planning_mapper import PlanningMapper
+from src.solver.objectives.area_compactness_objective import (
+    AreaCompactnessObjective,
+)
+from src.solver.objectives.teacher_compactness_objective import (
+    TeacherCompactnessObjective,
+)
+
+from src.solver.diagnostics.preflight_validator import (
+    PreflightValidator,
+)
+from src.solver.diagnostics.planning_diagnostics import (
+    PlanningDiagnostics,
+)
+from src.solver.diagnostics.planning_mapper import (
+    PlanningMapper,
+)
 
 
 # ==========================================================
-# PAINEL DE CAMADAS (LIGA / DESLIGA)
+# PAINEL DE CAMADAS
 # ==========================================================
 
 CAMADAS = {
+
     # Diagnóstico
     "PREFLIGHT": True,
     "DIAG_DIAS_TRAVADOS": False,
@@ -58,10 +99,14 @@ CAMADAS = {
     "PARES_PEDAGOGICOS": True,
     "DISPONIBILIDADE": True,
     "PLANEJAMENTO_COLETIVO": True,
-    "PLANEJAMENTO_INDIVIDUAL": True,
     "ATIVIDADES_AVULSAS": True,
+
+    # Fechamento flexível da CH
+    "CARGA_HORARIA": True,
+
+    # Max Dias
     "MAX_DIAS": True,
-    "MAX_DIAS_FLEXIVEL": True,
+    "MAX_DIAS_FLEXIVEL": False,
 
     # Objetivos
     "OBJ_COMPACTACAO_AREAS": True,
@@ -71,34 +116,49 @@ CAMADAS = {
 
 # None = usa o tempo da planilha.
 # Exemplo: 600 para testes de 10 minutos.
-TEMPO_MAX_TESTE = 72000
+TEMPO_MAX_TESTE = 1200
 
 
 # Peso de cada dia acima do Max Dias.
 PESO_EXCESSO_DIAS = 10000
 
 
+# Incentivo para colocar A DEFINIR na grade
+# até o teto calculado pela CargaHorariaConstraint.
+#
+# É menor que a penalidade de Max Dias,
+# mas maior que a compactação por janela.
+PESO_A_DEFINIR = 200
+
+
 logging.basicConfig(
     level=logging.INFO,
-    format="%(levelname)s: %(message)s"
+    format="%(levelname)s: %(message)s",
 )
 
 
 def ativa(nome):
-    return CAMADAS.get(nome, False)
+    return CAMADAS.get(
+        nome,
+        False,
+    )
 
 
 def log_camadas():
+
     logging.info("=" * 60)
     logging.info("🎛️ CAMADAS DO MODELO")
     logging.info("=" * 60)
 
     for nome, ligada in CAMADAS.items():
+
         logging.info(
-            f" {'🟢 ON ' if ligada else '🔴 OFF'} {nome}"
+            f" {'🟢 ON ' if ligada else '🔴 OFF'} "
+            f"{nome}"
         )
 
     if TEMPO_MAX_TESTE:
+
         logging.info(
             f" ⏱️ Tempo máximo de teste: "
             f"{TEMPO_MAX_TESTE}s"
@@ -107,32 +167,45 @@ def log_camadas():
     logging.info("=" * 60)
 
 
+# ==========================================================
+# DIAGNÓSTICOS
+# ==========================================================
+
 def mapear_dias_pa_pv(base):
+
     try:
+
         return MaxDiasConstraint(
             None,
             {},
             base,
             reuniao_vars={},
-            plan_ind_vars={},
+            a_definir_vars={},
         )._mapear_fantasmas()
 
     except Exception:
+
         logging.exception(
             "❌ Não foi possível mapear "
             "os dias de PA/PV."
         )
+
         return None
 
 
 def diagnosticar_dias_travados(base):
+
     logging.info("=" * 60)
+
     logging.info(
         "📆 DIAS TRAVADOS POR PA/PV x MAX DIAS"
     )
+
     logging.info("=" * 60)
 
-    fantasmas = mapear_dias_pa_pv(base)
+    fantasmas = mapear_dias_pa_pv(
+        base
+    )
 
     if fantasmas is None:
         return
@@ -147,27 +220,37 @@ def diagnosticar_dias_travados(base):
     for prof in base.professores:
 
         nome = (
-            str(prof.nome)
+            str(
+                prof.nome
+            )
             .strip()
             .upper()
         )
 
         travados = fantasmas.get(
             nome,
-            set()
+            set(),
         )
 
         try:
+
             max_dias = int(
-                float(prof.max_dias)
+                float(
+                    prof.max_dias
+                )
             )
 
-        except (TypeError, ValueError):
+        except (
+            TypeError,
+            ValueError,
+        ):
             continue
 
         livres = (
             max_dias
-            - len(travados)
+            - len(
+                travados
+            )
         )
 
         if livres <= 1:
@@ -206,19 +289,30 @@ def diagnosticar_dias_usados(
     solver,
     reuniao_vars,
 ):
+
     logging.info("=" * 60)
+
     logging.info(
         "📆 DIAS USADOS x MAX DIAS "
-        "(aulas + reuniões + PA/PV)"
+        "(grade final do professor)"
     )
+
     logging.info("=" * 60)
 
-    dias_aulas = defaultdict(set)
-    dias_reunioes = defaultdict(set)
-    dias_pa_pv = defaultdict(set)
+    dias_aulas = defaultdict(
+        set
+    )
+
+    dias_reunioes = defaultdict(
+        set
+    )
+
+    dias_pa_pv = defaultdict(
+        set
+    )
 
     # ==================================================
-    # 1. AULAS DO HORÁRIO GERADO
+    # 1. OCUPAÇÕES DO HORÁRIO GERADO
     # ==================================================
 
     for turma in base.turmas:
@@ -228,6 +322,7 @@ def diagnosticar_dias_usados(
         for slot in base.slots:
 
             try:
+
                 cell = grid.get(
                     codigo,
                     slot.dia,
@@ -235,6 +330,7 @@ def diagnosticar_dias_usados(
                 )
 
             except Exception:
+
                 cell = None
 
             professor = (
@@ -250,22 +346,28 @@ def diagnosticar_dias_usados(
             if professor:
 
                 dias_aulas[
-                    str(professor)
+                    str(
+                        professor
+                    )
                     .strip()
                     .upper()
                 ].add(
-                    str(slot.dia)
+                    str(
+                        slot.dia
+                    )
                     .strip()
                     .upper()
                 )
 
     # ==================================================
-    # 2. REUNIÕES
+    # 2. REUNIÕES COLETIVAS
     # ==================================================
 
     if reuniao_vars:
 
-        diag = PlanningDiagnostics(base)
+        diag = PlanningDiagnostics(
+            base
+        )
 
         planos = {
             p.nome: p
@@ -273,7 +375,7 @@ def diagnosticar_dias_usados(
                 getattr(
                     base,
                     "planejamentos",
-                    []
+                    [],
                 )
                 or []
             )
@@ -292,16 +394,22 @@ def diagnosticar_dias_usados(
                 for slot_id, var
                 in slots.items()
 
-                if solver.Value(var) == 1
+                if solver.Value(
+                    var
+                ) == 1
             }
 
-            plan = planos.get(nome)
+            plan = planos.get(
+                nome
+            )
 
             if not plan:
                 continue
 
             for prof in (
-                diag._participantes(plan)
+                diag._participantes(
+                    plan
+                )
             ):
 
                 dias_reunioes[
@@ -313,7 +421,9 @@ def diagnosticar_dias_usados(
     # ==================================================
 
     fantasmas = (
-        mapear_dias_pa_pv(base)
+        mapear_dias_pa_pv(
+            base
+        )
         or {}
     )
 
@@ -322,11 +432,15 @@ def diagnosticar_dias_usados(
     ):
 
         dias_pa_pv[
-            str(prof)
+            str(
+                prof
+            )
             .strip()
             .upper()
         ] |= {
-            str(d)
+            str(
+                d
+            )
             .strip()
             .upper()
 
@@ -342,36 +456,48 @@ def diagnosticar_dias_usados(
     for p in base.professores:
 
         try:
+
             limites[
-                str(p.nome)
+                str(
+                    p.nome
+                )
                 .strip()
                 .upper()
             ] = int(
-                float(p.max_dias)
+                float(
+                    p.max_dias
+                )
             )
 
-        except (TypeError, ValueError):
+        except (
+            TypeError,
+            ValueError,
+        ):
             continue
 
     estouros = 0
 
-    for prof in sorted(limites):
+    for prof in sorted(
+        limites
+    ):
 
-        limite = limites[prof]
+        limite = limites[
+            prof
+        ]
 
         aulas = dias_aulas.get(
             prof,
-            set()
+            set(),
         )
 
         reunioes = dias_reunioes.get(
             prof,
-            set()
+            set(),
         )
 
         pa_pv = dias_pa_pv.get(
             prof,
-            set()
+            set(),
         )
 
         total = (
@@ -380,7 +506,9 @@ def diagnosticar_dias_usados(
             | pa_pv
         )
 
-        if len(total) > limite:
+        if len(
+            total
+        ) > limite:
 
             estouros += 1
 
@@ -411,10 +539,15 @@ def diagnosticar_dias_usados(
     logging.info("=" * 60)
 
 
+# ==========================================================
+# MAIN
+# ==========================================================
+
 def main(
     input_excel: str,
     target_turma: str,
 ):
+
     logging.info(
         "===== INICIANDO GERADOR DE HORÁRIOS ====="
     )
@@ -433,7 +566,7 @@ def main(
 
     loader.load_disponibilidade(
         base,
-        input_excel
+        input_excel,
     )
 
     BaseDadosValidator(
@@ -444,7 +577,9 @@ def main(
     # 2. PREFLIGHT
     # ==================================================
 
-    if ativa("PREFLIGHT"):
+    if ativa(
+        "PREFLIGHT"
+    ):
 
         preflight = PreflightValidator(
             base=base
@@ -474,12 +609,13 @@ def main(
     if ativa(
         "DIAG_DIAS_TRAVADOS"
     ):
+
         diagnosticar_dias_travados(
             base
         )
 
     # ==================================================
-    # 3. CONSTRUÇÃO DO MODELO
+    # 3. CONSTRUÇÃO DOS BLOCOS
     # ==================================================
 
     base.blocos = (
@@ -519,7 +655,7 @@ def main(
             return
 
     # ==================================================
-    # DIAGNÓSTICO DE PLANEJAMENTO
+    # DIAGNÓSTICO DE PLANEJAMENTO COLETIVO
     # ==================================================
 
     if ativa(
@@ -557,10 +693,11 @@ def main(
 
     # ==================================================
     # DIAGNÓSTICO TEMPORÁRIO
-    # REGRAS DE MEST QUE CHEGARAM AO RULE ENGINE
+    # REGRAS MEST
     # ==================================================
 
     print()
+
     print(
         "===== REGRAS MEST ====="
     )
@@ -570,7 +707,9 @@ def main(
     for regra in regras:
 
         if (
-            str(regra.alvo)
+            str(
+                regra.alvo
+            )
             .strip()
             .upper()
             == "MEST"
@@ -595,6 +734,7 @@ def main(
     print(
         "======================="
     )
+
     print()
 
     # ==================================================
@@ -613,7 +753,7 @@ def main(
 
     BlockAssignmentConstraint(
         model,
-        variables
+        variables,
     ).build()
 
     if ativa(
@@ -634,7 +774,7 @@ def main(
         TurmaConflictConstraint(
             model,
             variables,
-            base
+            base,
         ).build()
 
     if ativa(
@@ -644,7 +784,7 @@ def main(
         ProfessorConflictConstraint(
             model,
             variables,
-            base
+            base,
         ).build()
 
     if ativa(
@@ -654,11 +794,15 @@ def main(
         PedagogicalPairsConstraint(
             model,
             variables,
-            base
+            base,
         ).build()
 
+    # ==================================================
+    # VARIÁVEIS AUXILIARES
+    # ==================================================
+
     reuniao_vars = {}
-    plan_ind_vars = {}
+    a_definir_vars = {}
 
     # ==================================================
     # PLANEJAMENTO COLETIVO
@@ -673,7 +817,7 @@ def main(
                 model,
                 variables,
                 base,
-                analise_atribuicao
+                analise_atribuicao,
             )
         )
 
@@ -681,29 +825,6 @@ def main(
 
         reuniao_vars = (
             plan_constraint.reuniao_vars
-        )
-
-    # ==================================================
-    # PLANEJAMENTO INDIVIDUAL
-    # ==================================================
-
-    if ativa(
-        "PLANEJAMENTO_INDIVIDUAL"
-    ):
-
-        plan_ind_window = (
-            PlanIndSlidingWindowConstraint(
-                model,
-                variables,
-                base,
-                reuniao_vars=reuniao_vars,
-            )
-        )
-
-        plan_ind_window.build()
-
-        plan_ind_vars = (
-            plan_ind_window.plan_ind_vars
         )
 
     # ==================================================
@@ -717,8 +838,60 @@ def main(
         AtividadesAvulsasConstraint(
             model,
             variables,
-            base
+            base,
         ).build()
+
+    # ==================================================
+    # DISPONIBILIDADE
+    # ==================================================
+
+    if ativa(
+        "DISPONIBILIDADE"
+    ):
+
+        TeacherAvailabilityConstraint(
+            model,
+            variables,
+            base,
+        ).build()
+
+    # ==================================================
+    # CARGA HORÁRIA
+    # ==================================================
+    #
+    # A_DEFINIR_ALVO =
+    #
+    # CH
+    # - aulas
+    # - PA/PV
+    # - atividades avulsas
+    # - planejamento coletivo
+    #
+    # A DEFINIR é flexível:
+    # entra até o teto que couber na grade.
+    # ==================================================
+
+    carga_horaria_constraint = None
+
+    if ativa(
+        "CARGA_HORARIA"
+    ):
+
+        carga_horaria_constraint = (
+            CargaHorariaConstraint(
+                model=model,
+                variables=variables,
+                base=base,
+                reuniao_vars=reuniao_vars,
+            )
+        )
+
+        carga_horaria_constraint.build()
+
+        a_definir_vars = (
+            carga_horaria_constraint
+            .a_definir_vars
+        )
 
     # ==================================================
     # MAX DIAS
@@ -736,7 +909,7 @@ def main(
                 variables,
                 base,
                 reuniao_vars=reuniao_vars,
-                plan_ind_vars=plan_ind_vars,
+                a_definir_vars=a_definir_vars,
                 flexivel=ativa(
                     "MAX_DIAS_FLEXIVEL"
                 ),
@@ -744,20 +917,6 @@ def main(
         )
 
         max_dias_constraint.build()
-
-    # ==================================================
-    # DISPONIBILIDADE
-    # ==================================================
-
-    if ativa(
-        "DISPONIBILIDADE"
-    ):
-
-        TeacherAvailabilityConstraint(
-            model,
-            variables,
-            base
-        ).build()
 
     # ==================================================
     # 5. OBJETIVOS
@@ -768,11 +927,15 @@ def main(
             model,
             variables,
             base,
-            regras
+            regras,
         )
     )
 
     usar_objetivo = False
+
+    # ==================================================
+    # OBJETIVO DE AGRUPAMENTO DE ÁREAS
+    # ==================================================
 
     if ativa(
         "OBJ_COMPACTACAO_AREAS"
@@ -788,6 +951,10 @@ def main(
 
         usar_objetivo = True
 
+    # ==================================================
+    # OBJETIVO DE COMPACTAÇÃO DOS PROFESSORES
+    # ==================================================
+
     if ativa(
         "OBJ_COMPACTACAO_PROFESSORES"
     ):
@@ -799,8 +966,57 @@ def main(
             regras=regras,
             objective_builder=objective_builder,
             reuniao_vars=reuniao_vars,
-            plan_ind_vars=plan_ind_vars,
+            a_definir_vars=a_definir_vars,
         ).build()
+
+        usar_objetivo = True
+
+    # ==================================================
+    # OBJETIVO DE A DEFINIR
+    # ==================================================
+    #
+    # Cada professor possui UMA única IntVar:
+    #
+    #     total_adef_professor
+    #
+    # que é igual à soma das 30 BoolVars de A DEFINIR.
+    #
+    # Portanto temos apenas um termo de objetivo por
+    # professor, em vez de um termo por slot.
+    # ==================================================
+
+    if (
+        carga_horaria_constraint
+        and carga_horaria_constraint
+        .a_definir_total_vars
+    ):
+
+        total_termos_adef = 0
+
+        for (
+            prof,
+            total_adef,
+        ) in (
+            carga_horaria_constraint
+            .a_definir_total_vars
+            .items()
+        ):
+
+            objective_builder.add_term(
+                expression=total_adef,
+                peso=PESO_A_DEFINIR,
+                descricao=(
+                    f"TOTAL A DEFINIR {prof}"
+                ),
+            )
+
+            total_termos_adef += 1
+
+        logging.info(
+            f"🧩 Incentivo de A DEFINIR: "
+            f"{total_termos_adef} termos agregados "
+            f"(peso {PESO_A_DEFINIR})."
+        )
 
         usar_objetivo = True
 
@@ -814,7 +1030,10 @@ def main(
         and max_dias_constraint.excessos
     ):
 
-        for prof, info in (
+        for (
+            prof,
+            info,
+        ) in (
             max_dias_constraint
             .excessos
             .items()
@@ -828,7 +1047,7 @@ def main(
                 ),
             )
 
-        usar_objetivo = True
+            usar_objetivo = True
 
         logging.info(
             f"⚖️ Penalidade de excesso "
@@ -859,7 +1078,7 @@ def main(
         getattr(
             base,
             "config",
-            {}
+            {},
         )
         or {}
     )
@@ -872,11 +1091,11 @@ def main(
 
     scheduler = Scheduler(
         model,
-        config=config
+        config=config,
     )
 
     def rodar_animacao(
-        evento
+        evento,
     ):
 
         with tqdm(
@@ -890,8 +1109,13 @@ def main(
 
             while not evento.is_set():
 
-                time.sleep(1)
-                pbar.update(1)
+                time.sleep(
+                    1
+                )
+
+                pbar.update(
+                    1
+                )
 
     parar_evento = (
         threading.Event()
@@ -902,7 +1126,7 @@ def main(
             target=rodar_animacao,
             args=(
                 parar_evento,
-            )
+            ),
         )
     )
 
@@ -971,7 +1195,7 @@ def main(
         )
 
     # ==================================================
-    # PLANEJAMENTOS ALOCADOS
+    # PLANEJAMENTOS COLETIVOS ALOCADOS
     # ==================================================
 
     if (
@@ -985,7 +1209,7 @@ def main(
             base
         ).log_pos_solver(
             solver,
-            reuniao_vars
+            reuniao_vars,
         )
 
     # ==================================================
@@ -998,22 +1222,43 @@ def main(
         solver=solver,
     ).build()
 
-    print("\n===== BLOCOS MAT DO ADONIAS =====")
+    # ==================================================
+    # DIAGNÓSTICO TEMPORÁRIO DE MAT
+    # ==================================================
+
+    print(
+        "\n===== BLOCOS MAT DO ADONIAS ====="
+    )
 
     for bloco in base.blocos:
-        if not bloco.id.startswith((
-            "1MMD01_MAT_",
-            "1MMD02_MAT_",
-            "1MMD03_MAT_",
-            "1MMD04_MAT_",
-        )):
+
+        if not bloco.id.startswith(
+            (
+                "1MMD01_MAT_",
+                "1MMD02_MAT_",
+                "1MMD03_MAT_",
+                "1MMD04_MAT_",
+            )
+        ):
             continue
 
         slot_escolhido = None
 
-        for slot_id, var in variables[bloco.id].items():
-            if solver.BooleanValue(var):
-                slot_escolhido = slot_id
+        for (
+            slot_id,
+            var,
+        ) in variables[
+            bloco.id
+        ].items():
+
+            if solver.BooleanValue(
+                var
+            ):
+
+                slot_escolhido = (
+                    slot_id
+                )
+
                 break
 
         print(
@@ -1022,7 +1267,13 @@ def main(
             f"(tamanho={bloco.tamanho})"
         )
 
-    print("================================\n")
+    print(
+        "================================\n"
+    )
+
+    # ==================================================
+    # GRID
+    # ==================================================
 
     grid = GridBuilder(
         schedule,
@@ -1030,7 +1281,99 @@ def main(
         base=base,
         reuniao_vars=reuniao_vars,
         variables=variables,
+        a_definir_vars=a_definir_vars,
     ).build()
+
+    # ==================================================
+    # RELATÓRIO DE A DEFINIR
+    # ==================================================
+
+    if (
+        carga_horaria_constraint
+        and a_definir_vars
+    ):
+
+        logging.info("=" * 60)
+
+        logging.info(
+            "🧩 FECHAMENTO FLEXÍVEL DE A DEFINIR"
+        )
+
+        logging.info("=" * 60)
+
+        incompletos = 0
+
+        for prof in sorted(
+            a_definir_vars
+        ):
+
+            alvo = (
+                carga_horaria_constraint
+                .a_definir_alvo
+                .get(
+                    prof,
+                    0,
+                )
+            )
+
+            total_var = (
+                carga_horaria_constraint
+                .a_definir_total_vars
+                .get(
+                    prof
+                )
+            )
+
+            if total_var is not None:
+
+                alocado = solver.Value(
+                    total_var
+                )
+
+            else:
+
+                alocado = sum(
+                    solver.Value(
+                        var
+                    )
+                    for var
+                    in a_definir_vars[
+                        prof
+                    ].values()
+                )
+
+            faltante = max(
+                0,
+                alvo - alocado,
+            )
+
+            if faltante > 0:
+
+                incompletos += 1
+
+                logging.info(
+                    f"👨🏫 {prof}: "
+                    f"ADEF alvo={alvo}, "
+                    f"alocado={alocado}, "
+                    f"fora do turno={faltante}"
+                )
+
+        if incompletos == 0:
+
+            logging.info(
+                "✅ Todos os A DEFINIR alvo "
+                "couberam na grade."
+            )
+
+        else:
+
+            logging.info(
+                f"Professores com parte do "
+                f"A DEFINIR fora do turno: "
+                f"{incompletos}"
+            )
+
+        logging.info("=" * 60)
 
     # ==================================================
     # DIAGNÓSTICO DE DIAS USADOS
@@ -1044,7 +1387,7 @@ def main(
             base,
             grid,
             solver,
-            reuniao_vars
+            reuniao_vars,
         )
 
     # ==================================================
@@ -1066,7 +1409,7 @@ def main(
         AreaGroupingReporter(
             solver=solver,
             variables=variables,
-            base=base
+            base=base,
         )
     )
 
@@ -1076,7 +1419,7 @@ def main(
         area_reporter.get_stats()
         if hasattr(
             area_reporter,
-            "get_stats"
+            "get_stats",
         )
         else {}
     )
@@ -1092,7 +1435,7 @@ def main(
 
     GridPrinter.print_turma(
         grid,
-        target_turma
+        target_turma,
     )
 
     # ==================================================
@@ -1121,7 +1464,7 @@ def main(
             analise_areas=estatisticas,
         ).export(
             grid=grid,
-            caminho_saida=caminho_saida
+            caminho_saida=caminho_saida,
         )
 
         logging.info(
@@ -1145,7 +1488,9 @@ def main(
 
 if __name__ == "__main__":
 
-    parser = argparse.ArgumentParser()
+    parser = (
+        argparse.ArgumentParser()
+    )
 
     parser.add_argument(
         "--input",

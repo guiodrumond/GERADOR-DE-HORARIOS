@@ -1,3 +1,4 @@
+import logging
 from collections import defaultdict
 
 
@@ -5,31 +6,30 @@ class BlockContinuousHandler:
     """
     BLOCO_CONTINUO_MINIMO
 
-    Exemplo:
-        CHSA_BLOCO_CONTINUO_MINIMO = 4
+    Exemplos:
 
-    Comportamento normal:
-        exige pelo menos UMA janela contínua válida
-        para o alvo em cada turma.
+        CHSA_BLOCO_CONTINUO_MINIMO = 4
+            Regra ativa.
+            Exige uma janela contínua mínima de 4 aulas.
+
+        CHSA_BLOCO_CONTINUO_MINIMO = 0
+            Regra desligada.
+            Nenhuma janela ou constraint é criada.
 
     Integração com COLAR_DUPLAS:
 
-        Se existir COLAR_DUPLAS = S para uma área
-        e uma turma pertencer a professor dessa área
-        com CH 25/26 e pelo menos duas turmas atribuídas,
-        CHSA/CNST/LEST dessa turma serão tratados
-        pela ColarDuplasHandler.
+    Se existir COLAR_DUPLAS = S para uma área e uma turma
+    pertencer a professor dessa área com CH 25/26 e pelo menos
+    duas turmas atribuídas, CHSA/CNST/LEST dessa turma serão
+    tratados pela ColarDuplasHandler.
 
-        Isso evita criar simultaneamente:
+    Para turmas não gerenciadas por COLAR_DUPLAS,
+    o comportamento original é mantido.
 
-            CHSA obrigatório
-            CNST obrigatório
-            LEST obrigatório
+    IMPORTANTE:
 
-        e depois tentar flexibilizar um deles.
-
-        Para turmas não gerenciadas por COLAR_DUPLAS,
-        nada muda.
+    Valor <= 0 significa que BLOCO_CONTINUO_MINIMO está
+    explicitamente DESLIGADO para aquele alvo.
     """
 
     VALORES_ATIVOS = {
@@ -83,16 +83,67 @@ class BlockContinuousHandler:
             self._mapear_turmas_gerenciadas_colagem()
         )
 
-    def apply(self, regra):
+    # ==================================================
+    # REGRA PRINCIPAL
+    # ==================================================
 
-        minimo = int(
-            float(
-                regra.valor
-            )
-        )
+    def apply(
+        self,
+        regra,
+    ):
 
         alvo = self._norm(
             regra.alvo
+        )
+
+        try:
+            minimo = int(
+                float(
+                    regra.valor
+                )
+            )
+
+        except (
+            TypeError,
+            ValueError,
+        ):
+
+            raise ValueError(
+                f"Valor inválido para "
+                f"{alvo}_BLOCO_CONTINUO_MINIMO: "
+                f"'{regra.valor}'. "
+                f"Use 0 para desligar ou um inteiro "
+                f"positivo para ativar a regra."
+            )
+
+        # ==================================================
+        # INTERRUPTOR DA REGRA
+        # ==================================================
+        #
+        # 0 = desligado.
+        #
+        # Retornamos ANTES de criar janelas ou BoolVars.
+        # Isso também evita adicionar peso desnecessário
+        # ao modelo CP-SAT.
+        # ==================================================
+
+        if minimo <= 0:
+
+            logging.info(
+                "BLOCO_CONTINUO_MINIMO %s "
+                "desativado na planilha "
+                "(valor=%s).",
+                alvo,
+                minimo,
+            )
+
+            return 0
+
+        logging.info(
+            "BLOCO_CONTINUO_MINIMO %s ativo "
+            "com mínimo de %s aula(s).",
+            alvo,
+            minimo,
         )
 
         quantidade = 0
@@ -105,12 +156,12 @@ class BlockContinuousHandler:
 
             # ------------------------------------------
             # COLAR_DUPLAS assume CHSA/CNST/LEST
-            # dessas turmas.
+            # dessas turmas quando ambas as regras
+            # estão ativas.
             # ------------------------------------------
 
             if (
-                alvo
-                in self.AREAS_FLEXIVEIS
+                alvo in self.AREAS_FLEXIVEIS
                 and turma_norm
                 in self.turmas_gerenciadas_colagem
             ):
@@ -138,14 +189,13 @@ class BlockContinuousHandler:
 
                 raise ValueError(
                     f"Impossível aplicar regra: "
-                    f"Não há janela possível para "
+                    f"não há janela possível para "
                     f"'{alvo}' na turma '{turma}' "
                     f"com tamanho mínimo de "
                     f"{minimo} aulas."
                 )
 
-            # Comportamento original:
-            # pelo menos uma janela precisa ser ativa.
+            # Pelo menos uma janela precisa ser ativa.
             self.model.Add(
                 sum(
                     janela_var
@@ -239,6 +289,7 @@ class BlockContinuousHandler:
                         professor.carga_horaria
                     )
                 )
+
             except (
                 TypeError,
                 ValueError,
@@ -282,6 +333,7 @@ class BlockContinuousHandler:
                     or especialidade == alvo
                     or area_especialidade == alvo
                 ):
+
                     alvo_professor = alvo
                     break
 
@@ -341,8 +393,7 @@ class BlockContinuousHandler:
             )
 
         # Só é gerenciada se o professor possui
-        # pelo menos duas turmas, porque somente
-        # então COLAR_DUPLAS pode existir.
+        # pelo menos duas turmas.
         resultado = set()
 
         for professor, turmas in (
