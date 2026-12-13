@@ -14,6 +14,7 @@ from src.data.analyzer import PedagogicalPairsAnalyzer
 from src.builder.pedagogical_blocks import PedagogicalBlockBuilder
 
 from src.solver.variables import DecisionVariableBuilder
+from src.solver.solution_hint import SolutionHintManager
 
 from src.solver.rules.parser import RuleParser
 from src.solver.rules.engine import RuleEngine
@@ -111,23 +112,30 @@ CAMADAS = {
     # Objetivos
     "OBJ_COMPACTACAO_AREAS": True,
     "OBJ_COMPACTACAO_PROFESSORES": True,
+
+    # Solution Hint
+    "SOLUTION_HINT": True,
 }
 
 
 # None = usa o tempo da planilha.
 # Exemplo: 600 para testes de 10 minutos.
-TEMPO_MAX_TESTE = 1200
+TEMPO_MAX_TESTE = 300
+
+
+# Caminho do Solution Hint persistente.
+CAMINHO_SOLUTION_HINT = (
+    "outputs/solver_hint.json"
+)
 
 
 # Peso de cada dia acima do Max Dias.
+# Só é utilizado quando MAX_DIAS_FLEXIVEL = True.
 PESO_EXCESSO_DIAS = 10000
 
 
 # Incentivo para colocar A DEFINIR na grade
 # até o teto calculado pela CargaHorariaConstraint.
-#
-# É menor que a penalidade de Max Dias,
-# mas maior que a compactação por janela.
 PESO_A_DEFINIR = 200
 
 
@@ -162,6 +170,15 @@ def log_camadas():
         logging.info(
             f" ⏱️ Tempo máximo de teste: "
             f"{TEMPO_MAX_TESTE}s"
+        )
+
+    if ativa(
+        "SOLUTION_HINT"
+    ):
+
+        logging.info(
+            f" 💡 Solution Hint: "
+            f"{CAMINHO_SOLUTION_HINT}"
         )
 
     logging.info("=" * 60)
@@ -858,18 +875,6 @@ def main(
     # ==================================================
     # CARGA HORÁRIA
     # ==================================================
-    #
-    # A_DEFINIR_ALVO =
-    #
-    # CH
-    # - aulas
-    # - PA/PV
-    # - atividades avulsas
-    # - planejamento coletivo
-    #
-    # A DEFINIR é flexível:
-    # entra até o teto que couber na grade.
-    # ==================================================
 
     carga_horaria_constraint = None
 
@@ -974,16 +979,6 @@ def main(
     # ==================================================
     # OBJETIVO DE A DEFINIR
     # ==================================================
-    #
-    # Cada professor possui UMA única IntVar:
-    #
-    #     total_adef_professor
-    #
-    # que é igual à soma das 30 BoolVars de A DEFINIR.
-    #
-    # Portanto temos apenas um termo de objetivo por
-    # professor, em vez de um termo por slot.
-    # ==================================================
 
     if (
         carga_horaria_constraint
@@ -1071,7 +1066,116 @@ def main(
         )
 
     # ==================================================
-    # 6. SOLVER
+    # 6. SOLUTION HINT
+    # ==================================================
+    #
+    # Nesta primeira versão:
+    #
+    # - usa somente as posições dos blocos de aula;
+    # - não inclui A DEFINIR;
+    # - não inclui planejamentos coletivos;
+    # - não inclui variáveis auxiliares;
+    # - não congela nenhuma posição.
+    #
+    # O arquivo é carregado ANTES da execução.
+    # Após FEASIBLE/OPTIMAL, primeiro comparamos a
+    # aderência e só depois atualizamos o arquivo.
+    # ==================================================
+
+    hint_manager = SolutionHintManager(
+        CAMINHO_SOLUTION_HINT
+    )
+
+    dados_hint_anterior = {}
+
+    if ativa(
+        "SOLUTION_HINT"
+    ):
+
+        dados_hint_anterior = (
+            hint_manager.carregar()
+        )
+
+        if dados_hint_anterior:
+
+            # Aplicamos aqui diretamente para preservar
+            # os dados carregados para comparação posterior.
+            blocos_aplicados = 0
+            valores_sugeridos = 0
+            ignorados = 0
+
+            for (
+                bloco_id,
+                slot_salvo,
+            ) in (
+                dados_hint_anterior.items()
+            ):
+
+                slots_dict = (
+                    variables.get(
+                        bloco_id
+                    )
+                )
+
+                if not slots_dict:
+
+                    ignorados += 1
+                    continue
+
+                if (
+                    slot_salvo
+                    not in slots_dict
+                ):
+
+                    ignorados += 1
+                    continue
+
+                blocos_aplicados += 1
+
+                for (
+                    slot_id,
+                    var,
+                ) in (
+                    slots_dict.items()
+                ):
+
+                    valor = (
+                        1
+                        if slot_id
+                        == slot_salvo
+                        else 0
+                    )
+
+                    model.AddHint(
+                        var,
+                        valor,
+                    )
+
+                    valores_sugeridos += 1
+
+            logging.info(
+                f"💡 Solution Hint aplicado: "
+                f"{blocos_aplicados}/"
+                f"{len(dados_hint_anterior)} blocos, "
+                f"{valores_sugeridos} valores sugeridos, "
+                f"{ignorados} ignorados."
+            )
+
+        else:
+
+            logging.info(
+                "💡 Esta execução será usada "
+                "para criar a primeira base de hint."
+            )
+
+    else:
+
+        logging.info(
+            "💡 Solution Hint desativado."
+        )
+
+    # ==================================================
+    # 7. SOLVER
     # ==================================================
 
     config = dict(
@@ -1182,6 +1286,28 @@ def main(
     )
 
     # ==================================================
+    # SOLUTION HINT
+    # COMPARAÇÃO E ATUALIZAÇÃO
+    # ==================================================
+
+    if ativa(
+        "SOLUTION_HINT"
+    ):
+
+        if dados_hint_anterior:
+
+            hint_manager.comparar(
+                solver=solver,
+                variables=variables,
+                dados_hint=dados_hint_anterior,
+            )
+
+        hint_manager.salvar(
+            solver=solver,
+            variables=variables,
+        )
+
+    # ==================================================
     # EXCESSOS DE DIAS
     # ==================================================
 
@@ -1213,7 +1339,7 @@ def main(
         )
 
     # ==================================================
-    # 7. RELATÓRIOS E EXPORTAÇÃO
+    # 8. RELATÓRIOS E EXPORTAÇÃO
     # ==================================================
 
     schedule = ScheduleBuilder(
