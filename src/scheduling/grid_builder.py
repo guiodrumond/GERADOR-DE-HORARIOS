@@ -16,6 +16,8 @@ class GridBuilder:
         a_definir_vars=None,
         atividade_vars=None,
         atividade_info=None,
+        magnetica_vars=None,
+        magnetica_info=None,
     ):
         self.schedule = schedule
         self.solver = solver
@@ -76,6 +78,52 @@ class GridBuilder:
 
         self.atividade_info = (
             atividade_info
+            or {}
+        )
+
+        # ==================================================
+        # ATIVIDADES MAGNÉTICAS
+        # ==================================================
+        #
+        # magnetica_vars:
+        #
+        # {
+        #     indice_atividade: {
+        #         "SEG_1": BoolVar,
+        #         "SEG_2": BoolVar,
+        #         ...
+        #     }
+        # }
+        #
+        # Cada BoolVar representa DIRETAMENTE a ocupação
+        # daquele slot pela atividade magnética.
+        #
+        # Diferentemente da atividade avulsa livre:
+        #
+        # - não representa início de janela;
+        # - não precisamos projetar duração;
+        # - cada BoolVar = 1 corresponde a um período
+        #   efetivamente ocupado.
+        #
+        # magnetica_info:
+        #
+        # {
+        #     indice_atividade: {
+        #         "professor": "...",
+        #         "atividade": "...",
+        #         "aulas": 6,
+        #         ...
+        #     }
+        # }
+        # ==================================================
+
+        self.magnetica_vars = (
+            magnetica_vars
+            or {}
+        )
+
+        self.magnetica_info = (
+            magnetica_info
             or {}
         )
 
@@ -986,7 +1034,329 @@ class GridBuilder:
             )
 
         # ==================================================
-        # 5. A DEFINIR
+        # 5. ATIVIDADES MAGNÉTICAS
+        # ==================================================
+        #
+        # A atividade magnética é uma ocupação real
+        # da jornada do professor.
+        #
+        # Cada BoolVar magnética representa diretamente
+        # um período ocupado.
+        #
+        # Portanto:
+        #
+        # MAGNETICA(slot) = 1
+        #
+        # significa que aquele professor realiza a
+        # atividade magnética naquele slot.
+        #
+        # Não existe projeção de duração aqui.
+        #
+        # Exemplo:
+        #
+        # NATHALIA LUIZA
+        # ARTIC PLAN 1 ANO
+        #
+        # SEG_1 = 1
+        # SEG_2 = 1
+        # QUA_5 = 1
+        #
+        # gera três ocupações distintas no Grid.
+        #
+        # A quantidade total de períodos já foi
+        # garantida pela AtividadesMagneticasConstraint.
+        # ==================================================
+
+        if (
+            self.solver
+            and self.magnetica_vars
+            and self.magnetica_info
+        ):
+            logging.info(
+                "\n"
+                + "=" * 50
+            )
+
+            logging.info(
+                "🧲 INICIANDO MAPEAMENTO "
+                "DE ATIVIDADES MAGNÉTICAS"
+            )
+
+            logging.info(
+                "=" * 50
+            )
+
+            total_atividades_magneticas = 0
+            total_slots_magneticos = 0
+            total_conflitos_magneticos = 0
+            total_inconsistencias_quantidade = 0
+
+            for (
+                indice,
+                slots_dict,
+            ) in (
+                self.magnetica_vars.items()
+            ):
+                info = (
+                    self.magnetica_info.get(
+                        indice
+                    )
+                )
+
+                if not info:
+                    logging.error(
+                        f"❌ Atividade magnética "
+                        f"{indice} possui variáveis, "
+                        f"mas não possui "
+                        f"magnetica_info."
+                    )
+
+                    continue
+
+                professor = str(
+                    info.get(
+                        "professor",
+                        "",
+                    )
+                ).strip()
+
+                atividade = str(
+                    info.get(
+                        "atividade",
+                        "ATIVIDADE MAGNÉTICA",
+                    )
+                ).strip()
+
+                try:
+                    alvo = int(
+                        float(
+                            info.get(
+                                "aulas",
+                                0,
+                            )
+                        )
+                    )
+
+                except (
+                    TypeError,
+                    ValueError,
+                ):
+                    alvo = 0
+
+                if not professor:
+                    logging.error(
+                        f"❌ Atividade magnética "
+                        f"{indice} sem professor."
+                    )
+
+                    continue
+
+                if not atividade:
+                    atividade = (
+                        "ATIVIDADE MAGNÉTICA"
+                    )
+
+                turma_virtual = (
+                    f"MAGNETICA_"
+                    f"{indice}_"
+                    f"{atividade.replace(' ', '_')}_"
+                    f"{professor.replace(' ', '_')}"
+                )
+
+                slots_escolhidos = []
+
+                for (
+                    slot_id,
+                    var_magnetica,
+                ) in (
+                    slots_dict.items()
+                ):
+                    if (
+                        self.solver.Value(
+                            var_magnetica
+                        )
+                        != 1
+                    ):
+                        continue
+
+                    slots_escolhidos.append(
+                        slot_id
+                    )
+
+                # ------------------------------------------
+                # VALIDA QUANTIDADE
+                # ------------------------------------------
+
+                if (
+                    alvo > 0
+                    and len(
+                        slots_escolhidos
+                    )
+                    != alvo
+                ):
+                    total_inconsistencias_quantidade += 1
+
+                    logging.error(
+                        f"❌ QUANTIDADE MAGNÉTICA "
+                        f"INCONSISTENTE: "
+                        f"{professor}, "
+                        f"'{atividade}', "
+                        f"alvo={alvo}, "
+                        f"escolhidos="
+                        f"{len(slots_escolhidos)}."
+                    )
+
+                slots_ok = 0
+
+                for slot_id in (
+                    slots_escolhidos
+                ):
+                    try:
+                        dia, aula_str = (
+                            str(
+                                slot_id
+                            )
+                            .strip()
+                            .upper()
+                            .split("_")
+                        )
+
+                        aula = int(
+                            float(
+                                aula_str
+                            )
+                        )
+
+                    except (
+                        TypeError,
+                        ValueError,
+                    ):
+                        logging.error(
+                            f"❌ Slot magnético "
+                            f"inválido para "
+                            f"'{atividade}' de "
+                            f"{professor}: "
+                            f"{slot_id}."
+                        )
+
+                        continue
+
+                    conflito = (
+                        self._buscar_conflito_professor(
+                            grid=grid,
+                            professor=professor,
+                            dia=dia,
+                            aula=aula,
+                        )
+                    )
+
+                    if conflito:
+
+                        total_conflitos_magneticos += 1
+
+                        logging.error(
+                            f"❌ INCONSISTÊNCIA "
+                            f"DE ATIVIDADE MAGNÉTICA: "
+                            f"{professor} em "
+                            f"{dia}_{aula} já "
+                            f"possui "
+                            f"'{conflito.texto}' "
+                            f"(bloco "
+                            f"{conflito.bloco_id})."
+                        )
+
+                        continue
+
+                    try:
+                        grid.set(
+                            turma=turma_virtual,
+                            dia=dia,
+                            aula=aula,
+                            texto=atividade,
+                            bloco_id="MAGNETICA",
+                            professor=professor,
+                        )
+
+                        slots_ok += 1
+                        total_slots_magneticos += 1
+
+                    except Exception as e:
+
+                        logging.error(
+                            f"❌ Erro ao "
+                            f"materializar atividade "
+                            f"magnética "
+                            f"'{atividade}' de "
+                            f"{professor} em "
+                            f"{dia}_{aula}: {e}"
+                        )
+
+                total_atividades_magneticas += 1
+
+                logging.info(
+                    f"🧲 {professor}: "
+                    f"'{atividade}', "
+                    f"{slots_ok}/"
+                    f"{len(slots_escolhidos)} "
+                    f"slot(s) materializados."
+                )
+
+            logging.info(
+                f"✅ Atividades magnéticas "
+                f"materializadas: "
+                f"{total_atividades_magneticas}."
+            )
+
+            logging.info(
+                f"🧲 Total de slots magnéticos "
+                f"materializados: "
+                f"{total_slots_magneticos}."
+            )
+
+            if (
+                total_inconsistencias_quantidade
+                > 0
+            ):
+                logging.error(
+                    f"❌ Atividades magnéticas "
+                    f"com quantidade inconsistente: "
+                    f"{total_inconsistencias_quantidade}."
+                )
+
+            else:
+
+                logging.info(
+                    "✅ Todas as atividades magnéticas "
+                    "mantiveram a quantidade "
+                    "determinada pelo Solver."
+                )
+
+            if (
+                total_conflitos_magneticos
+                > 0
+            ):
+                logging.error(
+                    f"❌ Conflitos encontrados "
+                    f"na materialização das "
+                    f"atividades magnéticas: "
+                    f"{total_conflitos_magneticos}."
+                )
+
+            else:
+
+                logging.info(
+                    "✅ Nenhum conflito encontrado "
+                    "na materialização das "
+                    "atividades magnéticas."
+                )
+
+            logging.info(
+                "=" * 50
+                + "\n"
+            )
+
+        # ==================================================
+        # 6. A DEFINIR
         # ==================================================
         #
         # A DEFINIR NÃO é calculado aqui.
@@ -997,6 +1367,15 @@ class GridBuilder:
         #
         # O GridBuilder somente materializa no Grid
         # as BoolVars A DEFINIR escolhidas.
+        #
+        # A atividade magnética é materializada ANTES
+        # de A DEFINIR.
+        #
+        # Assim, além da restrição existente no modelo,
+        # o Grid também funciona como auditoria final:
+        #
+        # MAGNETICA e A DEFINIR nunca podem coexistir
+        # para o mesmo professor no mesmo slot.
         # ==================================================
 
         if (
@@ -1139,7 +1518,7 @@ class GridBuilder:
             )
 
         # ==================================================
-        # 6. INDISPONIBILIDADE
+        # 7. INDISPONIBILIDADE
         # ==================================================
 
         if (

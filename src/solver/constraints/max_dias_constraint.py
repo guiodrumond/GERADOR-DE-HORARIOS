@@ -20,6 +20,7 @@ class MaxDiasConstraint:
         plan_ind_vars=None,
         a_definir_vars=None,
         atividade_ocupacao_vars=None,
+        magnetica_ocupacao_vars=None,
         flexivel=False,
     ):
         self.model = model
@@ -46,6 +47,8 @@ class MaxDiasConstraint:
         #         ...
         #     }
         # }
+        #
+        # Cada BoolVar representa uma ocupação real.
         # ==================================================
 
         self.a_definir_vars = (
@@ -68,13 +71,40 @@ class MaxDiasConstraint:
         #     }
         # }
         #
-        # Cada BoolVar representa uma janela de
-        # atividade livre que, se selecionada,
-        # ocupa aquele slot.
+        # A BoolVar representa uma janela de atividade
+        # livre que, se selecionada, ocupa aquele slot.
         # ==================================================
 
         self.atividade_ocupacao_vars = (
             atividade_ocupacao_vars
+            or {}
+        )
+
+        # ==================================================
+        # ATIVIDADES MAGNÉTICAS
+        # ==================================================
+        #
+        # Estrutura produzida por
+        # AtividadesMagneticasConstraint:
+        #
+        # {
+        #     "NATHALIA LUIZA": {
+        #         "SEG_1": [BoolVar, ...],
+        #         "SEG_2": [BoolVar, ...],
+        #         ...
+        #     }
+        # }
+        #
+        # Diferentemente da atividade avulsa livre,
+        # cada BoolVar magnética representa diretamente
+        # a ocupação real daquele slot.
+        #
+        # Se qualquer BoolVar magnética de um dia for 1,
+        # aquele dia conta como trabalhado.
+        # ==================================================
+
+        self.magnetica_ocupacao_vars = (
+            magnetica_ocupacao_vars
             or {}
         )
 
@@ -166,8 +196,15 @@ class MaxDiasConstraint:
         - PV;
         - atividades avulsas FIXAS.
 
-        Não inclui atividades avulsas LIVRES,
-        porque o dia delas será escolhido pelo Solver.
+        Não inclui:
+
+        - atividades avulsas LIVRES;
+        - atividades MAGNÉTICAS;
+        - A DEFINIR;
+        - planejamento coletivo.
+
+        Essas ocupações possuem dia decidido
+        pelo Solver.
         """
 
         fantasmas = {
@@ -565,11 +602,7 @@ class MaxDiasConstraint:
         self,
     ):
         """
-        Converte:
-
-        atividade_ocupacao_vars
-
-        em:
+        Converte atividade_ocupacao_vars em:
 
         {
             PROFESSOR: [
@@ -578,8 +611,6 @@ class MaxDiasConstraint:
                 ...
             ]
         }
-
-        Importante:
 
         A mesma BoolVar pode aparecer em mais
         de um slot quando a atividade possui
@@ -601,6 +632,82 @@ class MaxDiasConstraint:
         ) in (
             self
             .atividade_ocupacao_vars
+            .items()
+        ):
+            p_nome = self._norm(
+                professor
+            )
+
+            if p_nome in self.INVALIDOS:
+                continue
+
+            for (
+                raw_slot,
+                vars_ocupacao,
+            ) in slots_dict.items():
+
+                slot_id = (
+                    self._clean_slot(
+                        raw_slot
+                    )
+                )
+
+                for var in (
+                    vars_ocupacao
+                    or []
+                ):
+                    resultado[
+                        p_nome
+                    ].append(
+                        (
+                            slot_id,
+                            var,
+                        )
+                    )
+
+        return resultado
+
+    # ==================================================
+    # ATIVIDADES MAGNÉTICAS POR PROFESSOR
+    # ==================================================
+
+    def _magneticas_por_prof(
+        self,
+    ):
+        """
+        Converte magnetica_ocupacao_vars em:
+
+        {
+            PROFESSOR: [
+                ("SEG_1", BoolVar),
+                ("SEG_2", BoolVar),
+                ...
+            ]
+        }
+
+        Cada BoolVar representa diretamente a
+        ocupação magnética daquele slot.
+
+        Exemplo:
+
+        ARTIC PLAN 2 ANO
+        QUI_3 = 1
+
+        significa que o professor trabalha na
+        quinta-feira e, portanto, QUI deve ser
+        considerada no Max Dias.
+        """
+
+        resultado = defaultdict(
+            list
+        )
+
+        for (
+            professor,
+            slots_dict,
+        ) in (
+            self
+            .magnetica_ocupacao_vars
             .items()
         ):
             p_nome = self._norm(
@@ -672,6 +779,10 @@ class MaxDiasConstraint:
             self._avulsas_livres_por_prof()
         )
 
+        magneticas = (
+            self._magneticas_por_prof()
+        )
+
         # ==================================================
         # BLOCOS POR PROFESSOR
         # ==================================================
@@ -698,6 +809,8 @@ class MaxDiasConstraint:
         aplicados = 0
 
         professores_com_avulsa_livre = 0
+
+        professores_com_magnetica = 0
 
         # ==================================================
         # PROFESSORES
@@ -728,6 +841,15 @@ class MaxDiasConstraint:
 
             # ------------------------------------------
             # SEM RESTRIÇÃO ÚTIL
+            # ------------------------------------------
+            #
+            # Exemplo:
+            #
+            # semana com 5 dias
+            # Max Dias = 5
+            #
+            # qualquer distribuição semanal já
+            # satisfaz automaticamente a regra.
             # ------------------------------------------
 
             if max_dias >= len(
@@ -870,21 +992,23 @@ class MaxDiasConstraint:
             # 5. ATIVIDADES AVULSAS LIVRES
             # ==========================================
             #
-            # Uma atividade livre deve contar no dia
-            # que o Solver escolher.
+            # Uma atividade livre conta no dia
+            # escolhido pelo Solver.
             #
             # Exemplo:
             #
             # ORIENTAÇÃO = 2 aulas
             #
-            # se a janela QUA_3 for escolhida,
-            # a mesma BoolVar aparecerá em:
+            # janela QUA_3
+            #
+            # ocupa:
             #
             # QUA_3
             # QUA_4
             #
-            # Ambas pertencem à QUA, então QUA conta
-            # como apenas um dia trabalhado.
+            # Ambas pertencem à QUA.
+            #
+            # O dia continua contando apenas uma vez.
             # ==========================================
 
             avulsas_professor = (
@@ -916,15 +1040,63 @@ class MaxDiasConstraint:
                 )
 
             # ==========================================
+            # 6. ATIVIDADES MAGNÉTICAS
+            # ==========================================
+            #
+            # Cada período magnético é uma ocupação
+            # real do professor.
+            #
+            # Exemplo:
+            #
+            # SEG_2 = 1
+            # SEG_5 = 1
+            # SEG_6 = 1
+            #
+            # continua significando apenas:
+            #
+            # SEG = dia trabalhado.
+            #
+            # O Max Dias conta dias distintos,
+            # não quantidade de períodos.
+            # ==========================================
+
+            magneticas_professor = (
+                magneticas.get(
+                    p_nome,
+                    [],
+                )
+            )
+
+            if magneticas_professor:
+                professores_com_magnetica += 1
+
+            for (
+                slot_id,
+                var_magnetica,
+            ) in magneticas_professor:
+
+                dia = (
+                    self._clean_slot(
+                        slot_id
+                    )
+                    .split("_")[0]
+                )
+
+                atividades_por_dia[
+                    dia
+                ].append(
+                    var_magnetica
+                )
+
+            # ==========================================
             # LIMPEZA DE VARIÁVEIS REPETIDAS
             # ==========================================
             #
-            # Para uma atividade livre de 2 aulas,
-            # a mesma BoolVar pode entrar duas vezes
-            # no mesmo dia.
+            # Algumas fontes podem inserir a mesma
+            # BoolVar mais de uma vez no mesmo dia.
             #
             # AddMaxEquality não precisa receber
-            # a mesma referência repetidamente.
+            # referências duplicadas.
             # ==========================================
 
             for dia in list(
@@ -941,7 +1113,7 @@ class MaxDiasConstraint:
                 )
 
             # ==========================================
-            # 6. DIAS TRABALHADOS
+            # 7. DIAS TRABALHADOS
             # ==========================================
 
             dias_trabalhados = []
@@ -987,7 +1159,7 @@ class MaxDiasConstraint:
                     dict.fromkeys(
                         atividades_por_dia.get(
                             dia,
-                            []
+                            [],
                         )
                     )
                 )
@@ -1018,7 +1190,7 @@ class MaxDiasConstraint:
                 continue
 
             # ==========================================
-            # 7. FLEXÍVEL OU RÍGIDO
+            # 8. FLEXÍVEL OU RÍGIDO
             # ==========================================
 
             if self.flexivel:
@@ -1085,6 +1257,13 @@ class MaxDiasConstraint:
             "atividade avulsa livre "
             "considerada no Max Dias: "
             f"{professores_com_avulsa_livre}"
+        )
+
+        logging.info(
+            "🧲 Professores com "
+            "atividade magnética "
+            "considerada no Max Dias: "
+            f"{professores_com_magnetica}"
         )
 
         return aplicados

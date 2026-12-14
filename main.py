@@ -40,6 +40,9 @@ from src.solver.constraints.planejamento_constraint import (
 from src.solver.constraints.atividades_avulsas_constraint import (
     AtividadesAvulsasConstraint,
 )
+from src.solver.constraints.atividades_magneticas_constraint import (
+ AtividadesMagneticasConstraint,
+)
 from src.solver.constraints.max_dias_constraint import (
     MaxDiasConstraint,
 )
@@ -68,6 +71,10 @@ from src.solver.objectives.area_compactness_objective import (
 from src.solver.objectives.teacher_compactness_objective import (
     TeacherCompactnessObjective,
 )
+from src.solver.objectives.magnetic_activity_objective import (
+    MagneticActivityObjective,
+)
+
 
 from src.solver.diagnostics.preflight_validator import (
     PreflightValidator,
@@ -101,6 +108,7 @@ CAMADAS = {
     "DISPONIBILIDADE": True,
     "PLANEJAMENTO_COLETIVO": True,
     "ATIVIDADES_AVULSAS": True,
+    "ATIVIDADES_MAGNETICAS": True,
 
     # Fechamento flexível da CH
     "CARGA_HORARIA": True,
@@ -112,6 +120,7 @@ CAMADAS = {
     # Objetivos
     "OBJ_COMPACTACAO_AREAS": True,
     "OBJ_COMPACTACAO_PROFESSORES": True,
+    "OBJ_MAGNETISMO": True,
 
     # Solution Hint
     "SOLUTION_HINT": True,
@@ -825,6 +834,11 @@ def main(
     atividade_info = {}
     atividade_ocupacao_vars = {}
 
+    magnetica_vars = {}
+    magnetica_info = {}
+    magnetica_ocupacao_vars = {}
+    grupos_magneticos = {}
+
     a_definir_vars = {}
 
     # ==================================================
@@ -907,6 +921,99 @@ def main(
             f"livre(s) com variáveis."
         )
 
+        # ==================================================
+        # ATIVIDADES MAGNÉTICAS
+        # ==================================================
+        #
+        # Nesta etapa criamos apenas as ocupações rígidas
+        # das atividades magnéticas.
+        #
+        # V1:
+        #
+        # - somente polaridade 1;
+        # - cada registro cria uma BoolVar por slot;
+        # - exatamente "Aulas" períodos são escolhidos;
+        # - os períodos não precisam ser consecutivos;
+        # - ainda NÃO existe prêmio de atração.
+        #
+        # A constraint precisa conhecer:
+        #
+        # - aulas;
+        # - planejamento coletivo;
+        # - atividades avulsas fixas;
+        # - atividades avulsas livres;
+        # - PA/PV;
+        # - indisponibilidade.
+        #
+        # Ela produz:
+        #
+        # magnetica_vars
+        # magnetica_info
+        # magnetica_ocupacao_vars
+        # grupos_magneticos
+        #
+        # Essas estruturas serão reutilizadas por:
+        #
+        # - CargaHorariaConstraint;
+        # - MaxDiasConstraint;
+        # - objetivo magnético;
+        # - GridBuilder.
+        # ==================================================
+
+
+        atividades_magneticas_constraint = None
+
+
+        if ativa(
+        "ATIVIDADES_MAGNETICAS"
+        ):
+
+            atividades_magneticas_constraint = (
+            AtividadesMagneticasConstraint(
+            model=model,
+            variables=variables,
+            base=base,
+            reuniao_vars=reuniao_vars,
+            atividade_ocupacao_vars=(
+            atividade_ocupacao_vars
+            ),
+            )
+            )
+
+
+        atividades_magneticas_constraint.build()
+
+
+        magnetica_vars = (
+        atividades_magneticas_constraint
+        .magnetica_vars
+        )
+
+
+        magnetica_info = (
+        atividades_magneticas_constraint
+        .magnetica_info
+        )
+
+
+        magnetica_ocupacao_vars = (
+        atividades_magneticas_constraint
+        .magnetica_ocupacao_vars
+        )
+
+
+        grupos_magneticos = (
+        atividades_magneticas_constraint
+        .grupos_magneticos
+        )
+
+
+        logging.info(
+        f"🧲 Integração magnética: "
+        f"{len(magnetica_vars)} atividade(s) "
+        f"com variáveis."
+        )
+
     # ==================================================
     # DISPONIBILIDADE
     # ==================================================
@@ -942,6 +1049,9 @@ def main(
                 atividade_ocupacao_vars=(
                     atividade_ocupacao_vars
                 ),
+                magnetica_ocupacao_vars=(
+                    magnetica_ocupacao_vars
+                ),
             )
         )
 
@@ -972,6 +1082,9 @@ def main(
                 atividade_ocupacao_vars=(
                     atividade_ocupacao_vars
                 ),
+                magnetica_ocupacao_vars=(
+                    magnetica_ocupacao_vars
+                ),
                 flexivel=ativa(
                     "MAX_DIAS_FLEXIVEL"
                 ),
@@ -980,9 +1093,10 @@ def main(
 
         max_dias_constraint.build()
 
-    # ==================================================
-    # 5. OBJETIVOS
-    # ==================================================
+# ==================================================
+# 5. OBJETIVOS
+# ==================================================
+
 
     objective_builder = (
         ObjectiveBuilder(
@@ -993,15 +1107,24 @@ def main(
         )
     )
 
+
     usar_objetivo = False
+
+
+    # Guarda a instância para diagnóstico
+    # pós-Solver do Magneto.
+    magnetic_objective = None
+
 
     # ==================================================
     # OBJETIVO DE AGRUPAMENTO DE ÁREAS
     # ==================================================
 
+
     if ativa(
         "OBJ_COMPACTACAO_AREAS"
     ):
+
 
         AreaCompactnessObjective(
             model=model,
@@ -1011,7 +1134,9 @@ def main(
             objective_builder=objective_builder,
         ).build()
 
+
         usar_objetivo = True
+
 
     # ==================================================
     # OBJETIVO DE COMPACTAÇÃO DOS PROFESSORES
@@ -1029,14 +1154,28 @@ def main(
     # - A DEFINIR;
     # - Max Dias.
     #
-    # Posteriormente podemos incluí-la também na função
-    # de compactação docente, se quisermos que o objetivo
-    # tente aproximá-la das demais atividades.
+    # As atividades magnéticas também respeitam
+    # rigidamente:
+    #
+    # - aulas;
+    # - planejamento coletivo;
+    # - disponibilidade;
+    # - PA/PV;
+    # - atividades avulsas;
+    # - A DEFINIR;
+    # - Max Dias, quando aplicável.
+    #
+    # A compactação docente ainda não recebe
+    # diretamente as atividades magnéticas.
+    # O comportamento magnético será tratado em
+    # objetivo próprio.
     # ==================================================
+
 
     if ativa(
         "OBJ_COMPACTACAO_PROFESSORES"
     ):
+
 
         TeacherCompactnessObjective(
             model=model,
@@ -1048,11 +1187,105 @@ def main(
             a_definir_vars=a_definir_vars,
         ).build()
 
+
         usar_objetivo = True
+
+
+    # ==================================================
+    # OBJETIVO MAGNÉTICO
+    # ==================================================
+    #
+    # V1:
+    #
+    # Premia coincidências entre professores
+    # pertencentes à MESMA atividade magnética.
+    #
+    # A unidade de prêmio é o PAR:
+    #
+    # 2 professores juntos = 1 par
+    # 3 professores juntos = 3 pares
+    # 4 professores juntos = 6 pares
+    # 5 professores juntos = 10 pares
+    # 6 professores juntos = 15 pares
+    # 7 professores juntos = 21 pares
+    #
+    # Cada par coincidente em determinado slot
+    # recebe PESO 40.
+    #
+    # Portanto, muitos professores juntos criam
+    # naturalmente uma recompensa maior.
+    #
+    # A continuidade entre períodos ainda NÃO
+    # faz parte desta primeira versão.
+    # ==================================================
+
+
+    if (
+        ativa(
+            "OBJ_MAGNETISMO"
+        )
+        and magnetica_vars
+        and grupos_magneticos
+    ):
+
+
+        magnetic_objective = (
+            MagneticActivityObjective(
+                model=model,
+                objective_builder=objective_builder,
+                magnetica_vars=magnetica_vars,
+                magnetica_info=magnetica_info,
+                grupos_magneticos=grupos_magneticos,
+                peso_coincidencia=10,
+                peso_continuidade=10,
+            )
+        )
+
+
+        termos_magneticos = (
+            magnetic_objective.build()
+        )
+
+
+        if termos_magneticos > 0:
+
+
+            logging.info(
+                f"🧲 Objetivo magnético ativo: "
+                f"{termos_magneticos} termos "
+                f"de coincidência."
+            )
+
+
+            usar_objetivo = True
+
+
+        else:
+
+
+            logging.warning(
+                "⚠️ OBJ_MAGNETISMO está ligado, "
+                "mas nenhum termo magnético "
+                "foi criado."
+            )
+
+
+    elif ativa(
+        "OBJ_MAGNETISMO"
+    ):
+
+
+        logging.warning(
+            "⚠️ OBJ_MAGNETISMO está ligado, "
+            "mas não há variáveis ou grupos "
+            "magnéticos disponíveis."
+        )
+
 
     # ==================================================
     # OBJETIVO DE A DEFINIR
     # ==================================================
+
 
     if (
         carga_horaria_constraint
@@ -1060,7 +1293,9 @@ def main(
         .a_definir_total_vars
     ):
 
+
         total_termos_adef = 0
+
 
         for (
             prof,
@@ -1071,6 +1306,7 @@ def main(
             .items()
         ):
 
+
             objective_builder.add_term(
                 expression=total_adef,
                 peso=PESO_A_DEFINIR,
@@ -1079,7 +1315,9 @@ def main(
                 ),
             )
 
+
             total_termos_adef += 1
+
 
         logging.info(
             f"🧩 Incentivo de A DEFINIR: "
@@ -1087,17 +1325,21 @@ def main(
             f"(peso {PESO_A_DEFINIR})."
         )
 
+
         usar_objetivo = True
+
 
     # ==================================================
     # PENALIDADE DE EXCESSO DE DIAS
     # ==================================================
+
 
     if (
         max_dias_constraint
         and max_dias_constraint.flexivel
         and max_dias_constraint.excessos
     ):
+
 
         for (
             prof,
@@ -1108,6 +1350,7 @@ def main(
             .items()
         ):
 
+
             objective_builder.add_term(
                 expression=info["var"],
                 peso=-PESO_EXCESSO_DIAS,
@@ -1116,7 +1359,9 @@ def main(
                 ),
             )
 
-            usar_objetivo = True
+
+        usar_objetivo = True
+
 
         logging.info(
             f"⚖️ Penalidade de excesso "
@@ -1126,19 +1371,28 @@ def main(
             f"(peso {PESO_EXCESSO_DIAS})."
         )
 
+
+    # ==================================================
+    # CONSTRUÇÃO FINAL DA FUNÇÃO OBJETIVO
+    # ==================================================
+
+
     if usar_objetivo:
+
 
         objective_builder.build()
         objective_builder.imprimir_resumo()
 
+
     else:
+
 
         logging.info(
             "🎯 Nenhum objetivo ativo: "
             "o solver buscará apenas "
             "um horário válido."
         )
-
+        
     # ==================================================
     # 6. SOLUTION HINT
     # ==================================================
@@ -1484,6 +1738,18 @@ def main(
         logging.info("=" * 60)
 
     # ==================================================
+    # RESULTADO DO MAGNETO
+    # ==================================================
+
+
+    if magnetic_objective:
+
+
+        magnetic_objective.log_resultado(
+            solver
+        )
+
+    # ==================================================
     # EXCESSOS DE DIAS
     # ==================================================
 
@@ -1586,6 +1852,8 @@ def main(
         a_definir_vars=a_definir_vars,
         atividade_vars=atividade_vars,
         atividade_info=atividade_info,
+        magnetica_vars=magnetica_vars,
+        magnetica_info=magnetica_info,
     ).build()
 
     # ==================================================

@@ -10,66 +10,117 @@ class CargaHorariaConstraint:
 
     Regra:
 
-        A_DEFINIR_ALVO =
-            CH
-            - AULAS
-            - PA/PV
-            - ATIVIDADES AVULSAS FIXAS
-            - ATIVIDADES AVULSAS LIVRES
-            - PLANEJAMENTO COLETIVO
+    A_DEFINIR_ALVO =
+        CH
+        - AULAS
+        - PA/PV
+        - ATIVIDADES AVULSAS FIXAS
+        - ATIVIDADES AVULSAS LIVRES
+        - ATIVIDADES MAGNÉTICAS
+        - PLANEJAMENTO COLETIVO
 
     A carga horária contratual funciona como TETO.
 
-    A DEFINIR:
-    - representa a parcela restante da CH;
+    ==================================================
+    A DEFINIR
+    ==================================================
+
+    A DEFINIR representa a parcela restante da CH.
+
     - ocupa slots reais da grade;
     - não pode ultrapassar A_DEFINIR_ALVO;
-    - não precisa ser integralmente alocado se não houver
-      espaço disponível no turno;
+    - não precisa ser integralmente alocado se não
+      houver espaço disponível no turno;
     - não pode sobrepor:
         aulas,
         PA/PV,
         atividades avulsas fixas,
         atividades avulsas livres,
+        atividades magnéticas,
         planejamento coletivo,
         indisponibilidade.
 
-    PA/PV E ATIVIDADES AVULSAS FIXAS:
+    ==================================================
+    PA/PV E ATIVIDADES AVULSAS FIXAS
+    ==================================================
+
     - são ocupações fixas;
     - consomem CH;
     - bloqueiam diretamente os slots.
 
-    ATIVIDADES AVULSAS LIVRES:
-    - têm duração conhecida;
-    - portanto consomem CH independentemente do horário escolhido;
-    - possuem posição escolhida pelo Solver;
-    - bloqueiam A DEFINIR condicionalmente nos slots escolhidos.
+    ==================================================
+    ATIVIDADES AVULSAS LIVRES
+    ==================================================
 
-    PLANEJAMENTO COLETIVO:
-    - tem duração conhecida;
+    - possuem duração obrigatória conhecida;
+    - portanto consomem CH independentemente do
+      horário escolhido;
+    - possuem posição escolhida pelo Solver;
+    - bloqueiam A DEFINIR condicionalmente nos
+      slots efetivamente ocupados.
+
+    ==================================================
+    ATIVIDADES MAGNÉTICAS
+    ==================================================
+
+    - possuem quantidade semanal obrigatória;
+    - portanto consomem CH independentemente da
+      posição escolhida;
+    - cada período magnético possui posição escolhida
+      individualmente pelo Solver;
+    - NÃO precisam formar bloco contínuo;
+    - bloqueiam A DEFINIR condicionalmente nos
+      slots escolhidos;
+    - na V1 somente polaridade 1 é considerada.
+
+    Exemplo:
+
+        PROFESSOR
+        ARTIC PLAN 2 ANO
+        Aulas = 6
+
+    significa que 6 períodos da CH são reservados
+    obrigatoriamente para ARTIC PLAN 2 ANO.
+
+    O objetivo magnético decidirá se esses períodos
+    conseguem coincidir com os períodos magnéticos
+    dos demais professores do mesmo grupo.
+
+    ==================================================
+    PLANEJAMENTO COLETIVO
+    ==================================================
+
+    - possui duração conhecida;
     - consome CH;
     - possui posição escolhida pelo Solver.
 
-    INDISPONIBILIDADE:
+    ==================================================
+    INDISPONIBILIDADE
+    ==================================================
+
     - bloqueia o professor;
     - impede A DEFINIR;
     - NÃO consome CH.
 
-    TOTAL A DEFINIR:
+    ==================================================
+    TOTAL A DEFINIR
+    ==================================================
 
-        total_adef_professor
-        ==
-        sum(a_definir_vars[professor].values())
+    total_adef_professor
+    ==
+    sum(a_definir_vars[professor].values())
 
-    Saídas:
+    ==================================================
+    SAÍDAS
+    ==================================================
 
-        self.a_definir_vars
+    self.a_definir_vars
 
-        self.a_definir_total_vars
+    self.a_definir_total_vars
 
-        self.a_definir_alvo
+    self.a_definir_alvo
 
-        self.carga_base_por_professor
+    self.carga_base_por_professor
     """
 
     INVALIDOS = {
@@ -88,6 +139,7 @@ class CargaHorariaConstraint:
         atividade_vars=None,
         atividade_info=None,
         atividade_ocupacao_vars=None,
+        magnetica_ocupacao_vars=None,
     ):
         self.model = model
         self.variables = variables
@@ -99,7 +151,7 @@ class CargaHorariaConstraint:
         )
 
         # ==================================================
-        # ATIVIDADES AVULSAS LIVRES
+        # ATIVIDADES AVULSAS
         # ==================================================
 
         self.atividade_vars = (
@@ -114,6 +166,29 @@ class CargaHorariaConstraint:
 
         self.atividade_ocupacao_vars = (
             atividade_ocupacao_vars
+            or {}
+        )
+
+        # ==================================================
+        # ATIVIDADES MAGNÉTICAS
+        # ==================================================
+        #
+        # Estrutura esperada:
+        #
+        # {
+        #     PROFESSOR: {
+        #         "SEG_1": [BoolVar, ...],
+        #         "SEG_2": [BoolVar, ...],
+        #         ...
+        #     }
+        # }
+        #
+        # Cada BoolVar representa ocupação real
+        # daquele slot pela atividade magnética.
+        # ==================================================
+
+        self.magnetica_ocupacao_vars = (
+            magnetica_ocupacao_vars
             or {}
         )
 
@@ -505,8 +580,12 @@ class CargaHorariaConstraint:
         PV
         atividades avulsas FIXAS
 
-        Atividades avulsas LIVRES não entram aqui,
-        pois sua posição ainda será decidida pelo Solver.
+        Não inclui:
+
+        atividades avulsas LIVRES
+        atividades MAGNÉTICAS
+
+        Essas possuem posição decidida pelo Solver.
 
         Usa set() para evitar dupla contagem de slots.
         """
@@ -533,10 +612,6 @@ class CargaHorariaConstraint:
 
             if professor in self.INVALIDOS:
                 continue
-
-            # ------------------------------------------
-            # SOMENTE FIXAS
-            # ------------------------------------------
 
             if not getattr(
                 atividade,
@@ -748,9 +823,7 @@ class CargaHorariaConstraint:
         Retorna a duração TOTAL das atividades
         avulsas de cada professor.
 
-        IMPORTANTE:
-
-        Inclui tanto:
+        Inclui:
 
         - atividades fixas;
         - atividades livres.
@@ -758,16 +831,6 @@ class CargaHorariaConstraint:
         A atividade livre também consome CH porque
         sua duração é obrigatória, mesmo que sua
         posição ainda seja decisão do Solver.
-
-        Exemplo:
-
-            ADONIAS
-            ORIENTAÇÃO
-            Aulas = 2
-            Dia vazio
-            Aula_Inicial vazia
-
-        continua consumindo 2 períodos da CH.
         """
 
         carga = defaultdict(
@@ -782,6 +845,83 @@ class CargaHorariaConstraint:
             )
             or []
         ):
+            professor = self._norm(
+                getattr(
+                    atividade,
+                    "professor",
+                    None,
+                )
+            )
+
+            if professor in self.INVALIDOS:
+                continue
+
+            try:
+                tamanho = int(
+                    float(
+                        atividade.aulas
+                    )
+                )
+
+            except (
+                TypeError,
+                ValueError,
+            ):
+                continue
+
+            if tamanho <= 0:
+                continue
+
+            carga[
+                professor
+            ] += tamanho
+
+        return carga
+
+    # ==================================================
+    # CARGA DAS ATIVIDADES MAGNÉTICAS
+    # ==================================================
+
+    def _carga_magneticas_por_professor(
+        self,
+    ):
+        """
+        Retorna a quantidade TOTAL de períodos
+        magnéticos obrigatórios por professor.
+
+        Na V1 somente atividades com polaridade 1
+        participam da carga magnética.
+
+        A posição é variável, mas a quantidade
+        semanal é obrigatória.
+
+        Portanto:
+
+        ARTIC PLAN 2 ANO
+        Aulas = 6
+
+        consome 6 períodos da CH do professor.
+        """
+
+        carga = defaultdict(
+            int
+        )
+
+        for atividade in (
+            getattr(
+                self.base,
+                "atividades_magneticas",
+                [],
+            )
+            or []
+        ):
+            if not getattr(
+                atividade,
+                "atrativa",
+                False,
+            ):
+                continue
+
             professor = self._norm(
                 getattr(
                     atividade,
@@ -1050,6 +1190,72 @@ class CargaHorariaConstraint:
         return resultado
 
     # ==================================================
+    # ATIVIDADES MAGNÉTICAS POR SLOT
+    # ==================================================
+
+    def _magneticas_por_professor_slot(
+        self,
+    ):
+        """
+        Normaliza o mapa produzido pela
+        AtividadesMagneticasConstraint:
+
+        {
+            PROF: {
+                SLOT: [BoolVars]
+            }
+        }
+
+        Diferentemente da atividade avulsa livre,
+        a BoolVar magnética já representa diretamente
+        a ocupação daquele slot.
+        """
+
+        resultado = defaultdict(
+            lambda: defaultdict(
+                list
+            )
+        )
+
+        for (
+            professor,
+            slots_dict,
+        ) in (
+            self.magnetica_ocupacao_vars.items()
+        ):
+            nome = self._norm(
+                professor
+            )
+
+            if nome in self.INVALIDOS:
+                continue
+
+            for (
+                slot_id,
+                vars_ocupacao,
+            ) in slots_dict.items():
+
+                slot_limpo = (
+                    self._clean_slot(
+                        slot_id
+                    )
+                )
+
+                for var in (
+                    vars_ocupacao
+                    or []
+                ):
+                    resultado[
+                        nome
+                    ][
+                        slot_limpo
+                    ].append(
+                        var
+                    )
+
+        return resultado
+
+    # ==================================================
     # INDISPONIBILIDADE
     # ==================================================
 
@@ -1089,7 +1295,8 @@ class CargaHorariaConstraint:
                 continue
 
             for slot in (
-                slots or []
+                slots
+                or []
             ):
                 bloqueados[
                     nome
@@ -1285,13 +1492,15 @@ class CargaHorariaConstraint:
 
         Para cada slot fixo:
 
-            AULA = 0
-            PLAN COLETIVO = 0
+        AULA = 0
+        PLAN COLETIVO = 0
 
         A DEFINIR é bloqueado na própria criação
         das variáveis.
 
-        Atividades avulsas LIVRES não entram aqui.
+        Atividades avulsas LIVRES e atividades
+        MAGNÉTICAS não entram aqui.
+
         A posição delas é variável e o conflito
         é modelado posteriormente com BoolOr.
         """
@@ -1360,7 +1569,10 @@ class CargaHorariaConstraint:
             self._slots_fixos_por_professor()
         )
 
-        # Cargas separadas para a conta da CH.
+        # ==================================================
+        # CARGAS OBRIGATÓRIAS
+        # ==================================================
+
         carga_pa_pv = (
             self._carga_pa_pv_por_professor()
         )
@@ -1368,6 +1580,18 @@ class CargaHorariaConstraint:
         carga_avulsas = (
             self._carga_avulsas_por_professor()
         )
+
+        carga_magneticas = (
+            self._carga_magneticas_por_professor()
+        )
+
+        carga_reunioes = (
+            self._carga_reunioes_por_professor()
+        )
+
+        # ==================================================
+        # OCUPAÇÕES VARIÁVEIS
+        # ==================================================
 
         indisponiveis = (
             self._indisponibilidade()
@@ -1377,12 +1601,12 @@ class CargaHorariaConstraint:
             self._reunioes_por_professor_slot()
         )
 
-        carga_reunioes = (
-            self._carga_reunioes_por_professor()
-        )
-
         avulsas_livres_por_slot = (
             self._avulsas_livres_por_professor_slot()
+        )
+
+        magneticas_por_slot = (
+            self._magneticas_por_professor_slot()
         )
 
         professores_aplicados = 0
@@ -1390,6 +1614,8 @@ class CargaHorariaConstraint:
         total_slots_fixos_bloqueados = 0
 
         total_conflitos_adef_avulsa = 0
+
+        total_conflitos_adef_magnetica = 0
 
         for professor in (
             self.base.professores
@@ -1426,7 +1652,7 @@ class CargaHorariaConstraint:
                 continue
 
             # ==========================================
-            # CARGAS OBRIGATÓRIAS
+            # CARGAS OBRIGATÓRIAS DO PROFESSOR
             # ==========================================
 
             carga_fixa_aulas = (
@@ -1450,6 +1676,13 @@ class CargaHorariaConstraint:
                 )
             )
 
+            carga_magnetica = (
+                carga_magneticas.get(
+                    nome,
+                    0,
+                )
+            )
+
             carga_coletivos = (
                 carga_reunioes.get(
                     nome,
@@ -1461,8 +1694,32 @@ class CargaHorariaConstraint:
                 carga_fixa_aulas
                 + carga_fixa_pa_pv
                 + carga_atividades
+                + carga_magnetica
                 + carga_coletivos
             )
+
+            # ==========================================
+            # DIAGNÓSTICO DE SOBRECARGA
+            # ==========================================
+            #
+            # Não transformamos isso automaticamente
+            # em erro aqui porque a validação estrutural
+            # pertence ao fluxo de validação/preflight.
+            #
+            # Mas registramos explicitamente caso a
+            # composição conhecida ultrapasse a CH.
+            # ==========================================
+
+            if (
+                carga_obrigatoria
+                > ch_total
+            ):
+                logging.warning(
+                    f"⚠️ CH excedida para {nome}: "
+                    f"CH={ch_total}, "
+                    f"Carga obrigatória="
+                    f"{carga_obrigatoria}."
+                )
 
             # ==========================================
             # A DEFINIR ALVO
@@ -1485,6 +1742,7 @@ class CargaHorariaConstraint:
                 "aulas": carga_fixa_aulas,
                 "pa_pv": carga_fixa_pa_pv,
                 "avulsas": carga_atividades,
+                "magneticas": carga_magnetica,
                 "coletivos": carga_coletivos,
                 "adef_alvo": adef_alvo,
             }
@@ -1531,6 +1789,7 @@ class CargaHorariaConstraint:
                 f"Aulas={carga_fixa_aulas}, "
                 f"PA/PV={carga_fixa_pa_pv}, "
                 f"Avulsas={carga_atividades}, "
+                f"Magneticas={carga_magnetica}, "
                 f"PlanColetivo={carga_coletivos}, "
                 f"ADEF_Alvo={adef_alvo}, "
                 f"Indisponiveis="
@@ -1627,7 +1886,6 @@ class CargaHorariaConstraint:
                 # Portanto:
                 #
                 # ADEF(slot) = 1
-                # e
                 # AVULSA(slot) = 1
                 #
                 # são incompatíveis.
@@ -1655,6 +1913,44 @@ class CargaHorariaConstraint:
                     )
 
                     total_conflitos_adef_avulsa += 1
+
+                # ======================================
+                # NÃO SOBREPÕE ATIVIDADE MAGNÉTICA
+                # ======================================
+                #
+                # A BoolVar magnética representa
+                # diretamente a ocupação daquele slot.
+                #
+                # Portanto:
+                #
+                # ADEF(slot) = 1
+                # MAGNETICA(slot) = 1
+                #
+                # são incompatíveis.
+                # ======================================
+
+                vars_magnetica = list(
+                    dict.fromkeys(
+                        magneticas_por_slot[
+                            nome
+                        ].get(
+                            slot_id,
+                            [],
+                        )
+                    )
+                )
+
+                for var_magnetica in (
+                    vars_magnetica
+                ):
+                    self.model.AddBoolOr(
+                        [
+                            var_adef.Not(),
+                            var_magnetica.Not(),
+                        ]
+                    )
+
+                    total_conflitos_adef_magnetica += 1
 
             # ==========================================
             # TOTAL AGREGADO DE A DEFINIR
@@ -1708,6 +2004,12 @@ class CargaHorariaConstraint:
             f"🧩 Conflitos A DEFINIR x "
             f"atividade avulsa livre: "
             f"{total_conflitos_adef_avulsa}"
+        )
+
+        logging.info(
+            f"🧲 Conflitos A DEFINIR x "
+            f"atividade magnética: "
+            f"{total_conflitos_adef_magnetica}"
         )
 
         return professores_aplicados

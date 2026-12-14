@@ -18,6 +18,7 @@ from src.domain.models import (
     AfinidadeArea,
     Planejamento,
     AtividadeAvulsa,
+    AtividadeMagnetica,
 )
 
 
@@ -223,30 +224,17 @@ class ExcelLoader:
         """
         Carrega atividades avulsas no formato:
 
-            Professor
-            Atividade
-            Aulas
-            Dia
-            Aula_Inicial
+        Professor
+        Atividade
+        Aulas
+        Dia
+        Aula_Inicial
 
         Existem dois modos:
 
         FIXA
         ----
         Dia e Aula_Inicial estão preenchidos.
-
-        Exemplo:
-
-            Professor      ADONIAS
-            Atividade      ORIENTAÇÃO
-            Aulas          2
-            Dia            QUA
-            Aula_Inicial   3
-
-        Resultado:
-
-            QUA_3
-            QUA_4
 
         LIVRE
         -----
@@ -363,14 +351,6 @@ class ExcelLoader:
             # ------------------------------------------
             # FIXA OU LIVRE
             # ------------------------------------------
-            #
-            # Os dois campos devem existir juntos.
-            #
-            # Não permitimos:
-            #
-            # Dia preenchido + Aula_Inicial vazia
-            # Dia vazio + Aula_Inicial preenchida
-            # ------------------------------------------
 
             if (
                 (dia is None)
@@ -456,6 +436,274 @@ class ExcelLoader:
         return atividades
 
     # ==================================================
+    # ATIVIDADES MAGNÉTICAS
+    # ==================================================
+
+    def _carregar_atividades_magneticas(
+        self,
+        df_magneticas,
+    ):
+        """
+        Carrega atividades magnéticas no formato:
+
+        Professor
+        Atividade
+        Aulas
+        Polaridade
+
+        O campo Aulas representa a quantidade
+        semanal de períodos magnéticos daquele
+        professor.
+
+        Não representa necessariamente um bloco
+        contínuo.
+
+        V1 do Magneto:
+
+        Polaridade = 1
+            atividade atrativa e processada
+            normalmente.
+
+        Polaridade = 0
+            reservada para futura implementação
+            da repulsão. O registro é carregado,
+            mas não será magnetizado na V1.
+
+        Valores diferentes de 0 e 1 são inválidos.
+        """
+
+        atividades = []
+
+        if (
+            df_magneticas is None
+            or df_magneticas.empty
+        ):
+
+            logging.info(
+                "✅ Atividades magnéticas "
+                "carregadas: 0"
+            )
+
+            return atividades
+
+        df_magneticas = (
+            df_magneticas.dropna(
+                how="all"
+            )
+        )
+
+        atrativas = 0
+        futuras_repulsivas = 0
+        invalidas = 0
+
+        for indice, row in (
+            df_magneticas.iterrows()
+        ):
+
+            professor = (
+                self._texto_opcional(
+                    row,
+                    "Professor",
+                )
+            )
+
+            atividade = (
+                self._texto_opcional(
+                    row,
+                    "Atividade",
+                )
+            )
+
+            aulas = (
+                self._inteiro_opcional(
+                    row,
+                    "Aulas",
+                )
+            )
+
+            polaridade = (
+                self._inteiro_opcional(
+                    row,
+                    "Polaridade",
+                )
+            )
+
+            # ------------------------------------------
+            # CAMPOS OBRIGATÓRIOS
+            # ------------------------------------------
+
+            if (
+                not professor
+                or not atividade
+                or aulas is None
+                or polaridade is None
+            ):
+
+                invalidas += 1
+
+                logging.warning(
+                    f"⚠️ Atividade magnética "
+                    f"ignorada na linha "
+                    f"{indice + 2}: "
+                    f"Professor, Atividade, Aulas "
+                    f"e Polaridade são obrigatórios."
+                )
+
+                continue
+
+            # ------------------------------------------
+            # QUANTIDADE DE AULAS
+            # ------------------------------------------
+
+            if aulas <= 0:
+
+                invalidas += 1
+
+                logging.warning(
+                    f"⚠️ Atividade magnética "
+                    f"ignorada na linha "
+                    f"{indice + 2}: "
+                    f"Aulas deve ser maior que zero. "
+                    f"Valor recebido: {aulas}."
+                )
+
+                continue
+
+            # ------------------------------------------
+            # LIMITE DA SEMANA
+            # ------------------------------------------
+            #
+            # A grade atual possui 30 slots semanais.
+            # Não faz sentido um registro individual
+            # solicitar mais períodos que a quantidade
+            # completa de slots disponíveis.
+            # ------------------------------------------
+
+            if aulas > 30:
+
+                invalidas += 1
+
+                logging.warning(
+                    f"⚠️ Atividade magnética "
+                    f"ignorada na linha "
+                    f"{indice + 2}: "
+                    f"Aulas={aulas} ultrapassa "
+                    f"os 30 slots semanais."
+                )
+
+                continue
+
+            # ------------------------------------------
+            # POLARIDADE
+            # ------------------------------------------
+
+            if polaridade not in (
+                0,
+                1,
+            ):
+
+                invalidas += 1
+
+                logging.warning(
+                    f"⚠️ Atividade magnética "
+                    f"ignorada na linha "
+                    f"{indice + 2}: "
+                    f"Polaridade deve ser 0 ou 1. "
+                    f"Valor recebido: {polaridade}."
+                )
+
+                continue
+
+            # ------------------------------------------
+            # OBJETO
+            # ------------------------------------------
+
+            atividade_magnetica = (
+                AtividadeMagnetica(
+                    professor=professor,
+                    atividade=atividade,
+                    aulas=aulas,
+                    polaridade=polaridade,
+                )
+            )
+
+            atividades.append(
+                atividade_magnetica
+            )
+
+            if atividade_magnetica.atrativa:
+
+                atrativas += 1
+
+            else:
+
+                futuras_repulsivas += 1
+
+        # ==================================================
+        # DIAGNÓSTICO DOS GRUPOS MAGNÉTICOS
+        # ==================================================
+
+        grupos = {}
+
+        for atividade in (
+            atividades
+        ):
+
+            if not atividade.atrativa:
+                continue
+
+            nome_grupo = (
+                str(
+                    atividade.atividade
+                )
+                .strip()
+            )
+
+            if nome_grupo not in grupos:
+
+                grupos[
+                    nome_grupo
+                ] = []
+
+            grupos[
+                nome_grupo
+            ].append(
+                atividade.professor
+            )
+
+        logging.info(
+            f"✅ Atividades magnéticas "
+            f"carregadas: "
+            f"{len(atividades)} "
+            f"(atração={atrativas}, "
+            f"polaridade 0={futuras_repulsivas}, "
+            f"ignoradas={invalidas})."
+        )
+
+        if grupos:
+
+            logging.info(
+                f"🧲 Campos magnéticos "
+                f"atrativos carregados: "
+                f"{len(grupos)}"
+            )
+
+            for (
+                nome_grupo,
+                professores,
+            ) in sorted(
+                grupos.items()
+            ):
+
+                logging.info(
+                    f"🧲 {nome_grupo}: "
+                    f"{len(professores)} "
+                    f"professor(es)."
+                )
+
+        return atividades
+
+    # ==================================================
     # LOAD
     # ==================================================
 
@@ -491,58 +739,72 @@ class ExcelLoader:
             )
 
             dfs = {
+
                 "CURSOS": pd.read_excel(
                     xl,
                     sheet_name="CURSOS",
                 ),
+
                 "TURMAS": pd.read_excel(
                     xl,
                     sheet_name="TURMAS",
                 ),
+
                 "PROFESSORES": pd.read_excel(
                     xl,
                     sheet_name="PROFESSORES",
                 ),
+
                 "ESPEC": pd.read_excel(
                     xl,
                     sheet_name="ESPECIALIDADES",
                 ),
+
                 "PESOS": pd.read_excel(
                     xl,
                     sheet_name="PESOS",
                 ),
+
                 "REST": pd.read_excel(
                     xl,
                     sheet_name="RESTRICOES",
                 ),
+
                 "ATRIB": pd.read_excel(
                     xl,
                     sheet_name="ATRIBUICOES",
                 ),
+
                 "PARES": pd.read_excel(
                     xl,
                     sheet_name="PARES_PEDAGOGICOS",
                 ),
+
                 "PADROES": pd.read_excel(
                     xl,
                     sheet_name="PADROES_PEDAGOGICOS",
                 ),
+
                 "SLOTS": pd.read_excel(
                     xl,
                     sheet_name="SLOTS",
                 ),
+
                 "AREAS": pd.read_excel(
                     xl,
                     sheet_name="AREAS",
                 ),
+
                 "AFINIDADE": pd.read_excel(
                     xl,
                     sheet_name="AFINIDADE_AREAS",
                 ),
+
                 "PLAN": pd.read_excel(
                     xl,
                     sheet_name="PLANEJAMENTO",
                 ),
+
                 "AVULSAS": (
                     pd.read_excel(
                         xl,
@@ -551,6 +813,18 @@ class ExcelLoader:
                         ),
                     )
                     if "ATIVIDADES_AVULSAS"
+                    in xl.sheet_names
+                    else pd.DataFrame()
+                ),
+
+                "MAGNETICAS": (
+                    pd.read_excel(
+                        xl,
+                        sheet_name=(
+                            "ATIVIDADES_MAGNETICAS"
+                        ),
+                    )
+                    if "ATIVIDADES_MAGNETICAS"
                     in xl.sheet_names
                     else pd.DataFrame()
                 ),
@@ -664,11 +938,12 @@ class ExcelLoader:
                 df,
             ) in dfs.items():
 
-                # PLAN e AVULSAS possuem
-                # carregadores próprios.
+                # PLAN, AVULSAS e MAGNETICAS
+                # possuem carregadores próprios.
                 if chave in (
                     "PLAN",
                     "AVULSAS",
+                    "MAGNETICAS",
                 ):
                     continue
 
@@ -718,6 +993,34 @@ class ExcelLoader:
                         for _, row
                         in df.iterrows()
                     ]
+
+            # ==================================================
+            # CARGA DAS FONTES COM PARSER PRÓPRIO
+            # ==================================================
+
+            planejamentos = (
+                self._carregar_planejamentos(
+                    dfs[
+                        "PLAN"
+                    ]
+                )
+            )
+
+            atividades_avulsas = (
+                self._carregar_atividades_avulsas(
+                    dfs[
+                        "AVULSAS"
+                    ]
+                )
+            )
+
+            atividades_magneticas = (
+                self._carregar_atividades_magneticas(
+                    dfs[
+                        "MAGNETICAS"
+                    ]
+                )
+            )
 
             # ==================================================
             # BASE
@@ -836,21 +1139,19 @@ class ExcelLoader:
                 ],
 
                 planejamentos=(
-                    self._carregar_planejamentos(
-                        dfs[
-                            "PLAN"
-                        ]
-                    )
+                    planejamentos
                 ),
 
                 atividades_avulsas=(
-                    self._carregar_atividades_avulsas(
-                        dfs[
-                            "AVULSAS"
-                        ]
-                    )
+                    atividades_avulsas
                 ),
+
+                atividades_magneticas=(
+                    atividades_magneticas
+                ),
+
             )
+
 
             logging.info(
                 "✅ Base de dados perfeitamente "
