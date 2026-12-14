@@ -14,6 +14,8 @@ class GridBuilder:
         reuniao_vars=None,
         variables=None,
         a_definir_vars=None,
+        atividade_vars=None,
+        atividade_info=None,
     ):
         self.schedule = schedule
         self.solver = solver
@@ -21,20 +23,128 @@ class GridBuilder:
         self.reuniao_vars = reuniao_vars
         self.variables = variables or {}
 
-        # A DEFINIR é decidido pelo Solver.
-        #
-        # Estrutura esperada:
+        # ==================================================
+        # A DEFINIR
+        # ==================================================
         #
         # {
         #     "ADONIAS": {
+        #         "SEG_1": BoolVar,
+        #         ...
+        #     }
+        # }
+        # ==================================================
+
+        self.a_definir_vars = (
+            a_definir_vars
+            or {}
+        )
+
+        # ==================================================
+        # ATIVIDADES AVULSAS LIVRES
+        # ==================================================
+        #
+        # atividade_vars:
+        #
+        # {
+        #     indice_atividade: {
         #         "SEG_1": BoolVar,
         #         "SEG_2": BoolVar,
         #         ...
         #     }
         # }
-        self.a_definir_vars = (
-            a_definir_vars or {}
+        #
+        # Cada BoolVar representa o INÍCIO da atividade.
+        #
+        # atividade_info:
+        #
+        # {
+        #     indice_atividade: {
+        #         "professor": "...",
+        #         "atividade": "...",
+        #         "aulas": 2,
+        #         "fixa": False,
+        #         ...
+        #     }
+        # }
+        # ==================================================
+
+        self.atividade_vars = (
+            atividade_vars
+            or {}
         )
+
+        self.atividade_info = (
+            atividade_info
+            or {}
+        )
+
+    # ==================================================
+    # APOIO
+    # ==================================================
+
+    @staticmethod
+    def _norm(
+        valor,
+    ):
+        if valor is None:
+            return ""
+
+        return (
+            str(valor)
+            .strip()
+            .upper()
+        )
+
+    @staticmethod
+    def _clean_slot(
+        dia,
+        aula,
+    ):
+        return (
+            f"{str(dia).strip().upper()}_"
+            f"{int(float(aula))}"
+        )
+
+    def _buscar_conflito_professor(
+        self,
+        grid,
+        professor,
+        dia,
+        aula,
+    ):
+        """
+        Procura qualquer ocupação já materializada
+        para o professor naquele slot.
+        """
+
+        professor_norm = (
+            self._norm(
+                professor
+            )
+        )
+
+        for turma in (
+            grid.turmas()
+        ):
+            cel = grid.get(
+                turma,
+                dia,
+                aula,
+            )
+
+            if not cel:
+                continue
+
+            if (
+                self._norm(
+                    cel.professor
+                )
+                == professor_norm
+            ):
+                return cel
+
+        return None
 
     # ==================================================
     # BUILD
@@ -43,7 +153,6 @@ class GridBuilder:
     def build(
         self,
     ):
-
         grid = Grid()
 
         # ==================================================
@@ -56,7 +165,6 @@ class GridBuilder:
         ) in (
             self.schedule.data.items()
         ):
-
             for (
                 dia_aula,
                 entry,
@@ -82,7 +190,6 @@ class GridBuilder:
             and self.reuniao_vars
             and self.base
         ):
-
             matcher = (
                 PlanejamentoMatcher(
                     self.base
@@ -95,7 +202,6 @@ class GridBuilder:
             ) in (
                 self.reuniao_vars.items()
             ):
-
                 plan = next(
                     (
                         p
@@ -131,7 +237,6 @@ class GridBuilder:
                         )
                         != 1
                     ):
-
                         continue
 
                     dia, aula_str = (
@@ -149,7 +254,6 @@ class GridBuilder:
                     for prof in (
                         profs_envolvidos
                     ):
-
                         turma_virtual = (
                             f"PLAN_"
                             f"{nome_plan}_"
@@ -157,7 +261,6 @@ class GridBuilder:
                         )
 
                         try:
-
                             grid.set(
                                 turma=turma_virtual,
                                 dia=dia,
@@ -200,7 +303,6 @@ class GridBuilder:
             for rest in (
                 self.base.restricoes
             ):
-
                 regra = str(
                     rest.regra
                 ).strip().upper()
@@ -213,7 +315,6 @@ class GridBuilder:
                         "PV_"
                     )
                 ):
-
                     continue
 
                 partes = regra.split(
@@ -232,7 +333,6 @@ class GridBuilder:
                 if ano.endswith(
                     ".0"
                 ):
-
                     ano = ano[:-2]
 
                 prop = "_".join(
@@ -240,7 +340,6 @@ class GridBuilder:
                 )
 
                 if ano not in projetos:
-
                     projetos[
                         ano
                     ] = {}
@@ -250,7 +349,6 @@ class GridBuilder:
                         ano
                     ]
                 ):
-
                     projetos[
                         ano
                     ][
@@ -268,7 +366,6 @@ class GridBuilder:
             for prof in (
                 self.base.professores
             ):
-
                 anos_atuacao = getattr(
                     prof,
                     "anos_atuacao",
@@ -291,7 +388,6 @@ class GridBuilder:
                     "none",
                     "",
                 ]:
-
                     continue
 
                 anos_prof = []
@@ -307,7 +403,6 @@ class GridBuilder:
                     if ano_limpo.endswith(
                         ".0"
                     ):
-
                         ano_limpo = (
                             ano_limpo[:-2]
                         )
@@ -319,12 +414,10 @@ class GridBuilder:
                 for ano in (
                     anos_prof
                 ):
-
                     if (
                         ano
                         not in projetos
                     ):
-
                         continue
 
                     for (
@@ -335,7 +428,6 @@ class GridBuilder:
                             ano
                         ].items()
                     ):
-
                         dia = (
                             props.get(
                                 "DIA"
@@ -361,7 +453,6 @@ class GridBuilder:
                             or aula_fim
                             is None
                         ):
-
                             logging.warning(
                                 f" ⚠️ ERRO: "
                                 f"Faltam dados na "
@@ -393,7 +484,6 @@ class GridBuilder:
                             )
                             + 1,
                         ):
-
                             turma_chave = (
                                 f"PROJ_"
                                 f"{tipo}_"
@@ -401,57 +491,16 @@ class GridBuilder:
                                 f"{prof.nome.replace(' ', '_')}"
                             )
 
-                            # ----------------------------------
-                            # CHECAGEM DEFENSIVA
-                            # ----------------------------------
-                            #
-                            # A CargaHorariaConstraint já deve
-                            # ter bloqueado matematicamente
-                            # qualquer aula/reunião/ADEF sobre
-                            # PA/PV.
-                            #
-                            # Aqui apenas auditamos o resultado.
-                            # ----------------------------------
-
-                            slot_ocupado_prof = (
-                                False
+                            conflito = (
+                                self._buscar_conflito_professor(
+                                    grid=grid,
+                                    professor=prof.nome,
+                                    dia=dia,
+                                    aula=aula,
+                                )
                             )
 
-                            conflito = None
-
-                            for t in (
-                                grid.turmas()
-                            ):
-
-                                cel = (
-                                    grid.get(
-                                        t,
-                                        dia,
-                                        aula,
-                                    )
-                                )
-
-                                if (
-                                    cel
-                                    and
-                                    cel.professor
-                                    == prof.nome
-                                ):
-
-                                    slot_ocupado_prof = (
-                                        True
-                                    )
-
-                                    conflito = (
-                                        cel
-                                    )
-
-                                    break
-
-                            if (
-                                not
-                                slot_ocupado_prof
-                            ):
+                            if not conflito:
 
                                 grid.set(
                                     turma=turma_chave,
@@ -481,17 +530,29 @@ class GridBuilder:
         # ==================================================
         # 4. ATIVIDADES AVULSAS
         # ==================================================
+        #
+        # Existem dois tipos:
+        #
+        # FIXA
+        #
+        # A posição veio da planilha.
+        #
+        # LIVRE
+        #
+        # A posição de início foi escolhida pelo Solver.
+        #
+        # Em ambos os casos o Grid recebe todos os slots
+        # ocupados pela duração da atividade.
+        # ==================================================
 
         if (
             self.base
-            and hasattr(
+            and getattr(
                 self.base,
                 "atividades_avulsas",
+                None,
             )
-            and self.base
-            .atividades_avulsas
         ):
-
             logging.info(
                 "\n"
                 + "=" * 50
@@ -506,24 +567,40 @@ class GridBuilder:
                 "=" * 50
             )
 
-            for ativ in (
+            total_fixas = 0
+            total_livres = 0
+            total_slots = 0
+            total_conflitos = 0
+
+            # ==================================================
+            # 4A. ATIVIDADES FIXAS
+            # ==================================================
+
+            for (
+                indice,
+                ativ,
+            ) in enumerate(
                 self.base
                 .atividades_avulsas
             ):
-
-                prof_nome = (
-                    ativ.professor
-                )
-
-                texto_ativ = getattr(
+                if not getattr(
                     ativ,
-                    "atividade",
+                    "fixa",
+                    False,
+                ):
+                    continue
+
+                prof_nome = str(
+                    ativ.professor
+                ).strip()
+
+                texto_ativ = str(
                     getattr(
                         ativ,
-                        "nome",
+                        "atividade",
                         "ATIVIDADE",
-                    ),
-                )
+                    )
+                ).strip()
 
                 dia = (
                     str(
@@ -534,71 +611,78 @@ class GridBuilder:
                 )
 
                 try:
-
                     a_ini = int(
                         float(
                             ativ.aula_inicial
                         )
                     )
 
-                    a_fim = int(
+                    tamanho = int(
                         float(
-                            ativ.aula_final
+                            ativ.aulas
                         )
                     )
 
-                    for aula in range(
-                        a_ini,
-                        a_fim + 1,
-                    ):
+                    a_fim = (
+                        a_ini
+                        + tamanho
+                        - 1
+                    )
 
-                        turma_virtual = (
-                            f"ATIV_"
-                            f"{str(texto_ativ).replace(' ', '_')}_"
-                            f"{prof_nome.replace(' ', '_')}"
+                except (
+                    TypeError,
+                    ValueError,
+                ) as e:
+
+                    logging.error(
+                        f"❌ Erro ao "
+                        f"materializar atividade "
+                        f"fixa '{texto_ativ}' "
+                        f"para {prof_nome}: {e}"
+                    )
+
+                    continue
+
+                turma_virtual = (
+                    f"ATIV_FIXA_"
+                    f"{indice}_"
+                    f"{texto_ativ.replace(' ', '_')}_"
+                    f"{prof_nome.replace(' ', '_')}"
+                )
+
+                slots_ok = 0
+
+                for aula in range(
+                    a_ini,
+                    a_fim + 1,
+                ):
+                    conflito = (
+                        self._buscar_conflito_professor(
+                            grid=grid,
+                            professor=prof_nome,
+                            dia=dia,
+                            aula=aula,
+                        )
+                    )
+
+                    if conflito:
+
+                        total_conflitos += 1
+
+                        logging.error(
+                            f"❌ INCONSISTÊNCIA "
+                            f"DE ATIVIDADE FIXA: "
+                            f"{prof_nome} em "
+                            f"{dia}_{aula} já "
+                            f"possui "
+                            f"'{conflito.texto}' "
+                            f"(bloco "
+                            f"{conflito.bloco_id})."
                         )
 
-                        # ----------------------------------
-                        # CHECAGEM DEFENSIVA
-                        # ----------------------------------
+                        continue
 
-                        conflito = None
-
-                        for t in (
-                            grid.turmas()
-                        ):
-
-                            cel = grid.get(
-                                t,
-                                dia,
-                                aula,
-                            )
-
-                            if (
-                                cel
-                                and cel.professor
-                                == prof_nome
-                            ):
-
-                                conflito = (
-                                    cel
-                                )
-
-                                break
-
-                        if conflito:
-
-                            logging.error(
-                                f"❌ INCONSISTÊNCIA "
-                                f"DE ATIVIDADE: "
-                                f"{prof_nome} em "
-                                f"{dia}_{aula} já "
-                                f"possui "
-                                f"'{conflito.texto}'."
-                            )
-
-                            continue
-
+                    try:
                         grid.set(
                             turma=turma_virtual,
                             dia=dia,
@@ -608,13 +692,293 @@ class GridBuilder:
                             professor=prof_nome,
                         )
 
-                except Exception as e:
+                        total_slots += 1
+                        slots_ok += 1
 
-                    logging.error(
-                        f"❌ Erro ao injetar "
-                        f"{texto_ativ} para "
-                        f"{prof_nome}: {e}"
+                    except Exception as e:
+
+                        logging.error(
+                            f"❌ Erro ao injetar "
+                            f"{texto_ativ} para "
+                            f"{prof_nome} em "
+                            f"{dia}_{aula}: {e}"
+                        )
+
+                total_fixas += 1
+
+                logging.info(
+                    f"📌 {prof_nome}: "
+                    f"'{texto_ativ}' fixa em "
+                    f"{dia}_{a_ini}-{a_fim}, "
+                    f"{slots_ok} slot(s) "
+                    f"materializados."
+                )
+
+            # ==================================================
+            # 4B. ATIVIDADES LIVRES
+            # ==================================================
+
+            if (
+                self.solver
+                and self.atividade_vars
+                and self.atividade_info
+            ):
+                for (
+                    indice,
+                    slots_inicio,
+                ) in (
+                    self.atividade_vars.items()
+                ):
+                    info = (
+                        self.atividade_info.get(
+                            indice
+                        )
                     )
+
+                    if not info:
+                        logging.error(
+                            f"❌ Atividade livre "
+                            f"{indice} possui variáveis, "
+                            f"mas não possui "
+                            f"atividade_info."
+                        )
+
+                        continue
+
+                    if info.get(
+                        "fixa"
+                    ):
+                        continue
+
+                    professor = str(
+                        info.get(
+                            "professor",
+                            "",
+                        )
+                    ).strip()
+
+                    atividade = str(
+                        info.get(
+                            "atividade",
+                            "ATIVIDADE",
+                        )
+                    ).strip()
+
+                    try:
+                        tamanho = int(
+                            float(
+                                info.get(
+                                    "aulas",
+                                    0,
+                                )
+                            )
+                        )
+
+                    except (
+                        TypeError,
+                        ValueError,
+                    ):
+                        logging.error(
+                            f"❌ Duração inválida "
+                            f"da atividade livre "
+                            f"'{atividade}' de "
+                            f"{professor}."
+                        )
+
+                        continue
+
+                    if tamanho <= 0:
+                        logging.error(
+                            f"❌ Duração inválida "
+                            f"da atividade livre "
+                            f"'{atividade}' de "
+                            f"{professor}: "
+                            f"{tamanho}."
+                        )
+
+                        continue
+
+                    slot_escolhido = None
+
+                    for (
+                        slot_inicio,
+                        var,
+                    ) in (
+                        slots_inicio.items()
+                    ):
+                        if (
+                            self.solver.Value(
+                                var
+                            )
+                            == 1
+                        ):
+                            if (
+                                slot_escolhido
+                                is not None
+                            ):
+                                logging.error(
+                                    f"❌ MAIS DE UMA "
+                                    f"JANELA escolhida para "
+                                    f"atividade livre "
+                                    f"'{atividade}' de "
+                                    f"{professor}."
+                                )
+
+                            slot_escolhido = (
+                                slot_inicio
+                            )
+
+                    if (
+                        slot_escolhido
+                        is None
+                    ):
+                        logging.error(
+                            f"❌ Nenhuma janela "
+                            f"escolhida para "
+                            f"atividade livre "
+                            f"'{atividade}' de "
+                            f"{professor}."
+                        )
+
+                        continue
+
+                    try:
+                        dia, aula_str = (
+                            str(
+                                slot_escolhido
+                            )
+                            .strip()
+                            .upper()
+                            .split("_")
+                        )
+
+                        aula_inicial = int(
+                            float(
+                                aula_str
+                            )
+                        )
+
+                    except (
+                        TypeError,
+                        ValueError,
+                    ):
+                        logging.error(
+                            f"❌ Slot escolhido "
+                            f"inválido para "
+                            f"'{atividade}' de "
+                            f"{professor}: "
+                            f"{slot_escolhido}."
+                        )
+
+                        continue
+
+                    aula_final = (
+                        aula_inicial
+                        + tamanho
+                        - 1
+                    )
+
+                    turma_virtual = (
+                        f"ATIV_LIVRE_"
+                        f"{indice}_"
+                        f"{atividade.replace(' ', '_')}_"
+                        f"{professor.replace(' ', '_')}"
+                    )
+
+                    slots_ok = 0
+
+                    for aula in range(
+                        aula_inicial,
+                        aula_final + 1,
+                    ):
+                        conflito = (
+                            self._buscar_conflito_professor(
+                                grid=grid,
+                                professor=professor,
+                                dia=dia,
+                                aula=aula,
+                            )
+                        )
+
+                        if conflito:
+
+                            total_conflitos += 1
+
+                            logging.error(
+                                f"❌ INCONSISTÊNCIA "
+                                f"DE ATIVIDADE LIVRE: "
+                                f"{professor} em "
+                                f"{dia}_{aula} já "
+                                f"possui "
+                                f"'{conflito.texto}' "
+                                f"(bloco "
+                                f"{conflito.bloco_id})."
+                            )
+
+                            continue
+
+                        try:
+                            grid.set(
+                                turma=turma_virtual,
+                                dia=dia,
+                                aula=aula,
+                                texto=atividade,
+                                bloco_id="ATIVIDADE",
+                                professor=professor,
+                            )
+
+                            slots_ok += 1
+                            total_slots += 1
+
+                        except Exception as e:
+
+                            logging.error(
+                                f"❌ Erro ao "
+                                f"materializar "
+                                f"atividade livre "
+                                f"'{atividade}' de "
+                                f"{professor} em "
+                                f"{dia}_{aula}: {e}"
+                            )
+
+                    total_livres += 1
+
+                    logging.info(
+                        f"🧩 {professor}: "
+                        f"'{atividade}' escolhida "
+                        f"pelo Solver em "
+                        f"{dia}_{aula_inicial}"
+                        f"-{aula_final}, "
+                        f"{slots_ok} slot(s) "
+                        f"materializados."
+                    )
+
+            logging.info(
+                f"✅ Atividades avulsas "
+                f"materializadas: "
+                f"{total_fixas} fixa(s), "
+                f"{total_livres} livre(s), "
+                f"{total_slots} slot(s)."
+            )
+
+            if (
+                total_conflitos
+                > 0
+            ):
+                logging.error(
+                    f"❌ Conflitos encontrados "
+                    f"na materialização de "
+                    f"atividades avulsas: "
+                    f"{total_conflitos}"
+                )
+
+            else:
+
+                logging.info(
+                    "✅ Nenhum conflito "
+                    "encontrado nas "
+                    "atividades avulsas."
+                )
 
             logging.info(
                 "=" * 50
@@ -639,7 +1003,6 @@ class GridBuilder:
             self.solver
             and self.a_definir_vars
         ):
-
             logging.info(
                 "\n"
                 + "=" * 50
@@ -663,7 +1026,6 @@ class GridBuilder:
                 self.a_definir_vars
                 .items()
             ):
-
                 quantidade_prof = 0
 
                 for (
@@ -672,14 +1034,12 @@ class GridBuilder:
                 ) in (
                     slots_dict.items()
                 ):
-
                     if (
                         self.solver.Value(
                             var_adef
                         )
                         != 1
                     ):
-
                         continue
 
                     dia, aula_str = (
@@ -707,33 +1067,14 @@ class GridBuilder:
                         f"{prof.replace(' ', '_')}"
                     )
 
-                    # ----------------------------------
-                    # CHECAGEM DEFENSIVA
-                    # ----------------------------------
-
-                    conflito = None
-
-                    for turma_existente in (
-                        grid.turmas()
-                    ):
-
-                        cel = grid.get(
-                            turma_existente,
-                            dia,
-                            aula,
+                    conflito = (
+                        self._buscar_conflito_professor(
+                            grid=grid,
+                            professor=prof,
+                            dia=dia,
+                            aula=aula,
                         )
-
-                        if (
-                            cel
-                            and cel.professor
-                            == prof
-                        ):
-
-                            conflito = (
-                                cel
-                            )
-
-                            break
+                    )
 
                     if conflito:
 
@@ -751,7 +1092,6 @@ class GridBuilder:
                         continue
 
                     try:
-
                         grid.set(
                             turma=turma_virtual,
                             dia=dia,
@@ -779,7 +1119,6 @@ class GridBuilder:
                     quantidade_prof
                     > 0
                 ):
-
                     logging.info(
                         f"👨🏫 {prof}: "
                         f"{quantidade_prof} "
@@ -802,30 +1141,6 @@ class GridBuilder:
         # ==================================================
         # 6. INDISPONIBILIDADE
         # ==================================================
-        #
-        # A indisponibilidade entra por ÚLTIMO.
-        #
-        # Ela:
-        #
-        # - NÃO consome CH;
-        # - NÃO conta como atividade;
-        # - NÃO substitui nenhum dado do Solver;
-        # - serve exclusivamente para visualização
-        #   na grade do professor.
-        #
-        # Texto exibido:
-        #
-        #     -------
-        #
-        # bloco_id:
-        #
-        #     INDISPONIVEL
-        #
-        # Como é materializada por último, qualquer
-        # ocupação encontrada nesse slot denuncia uma
-        # inconsistência entre a disponibilidade e o
-        # horário produzido.
-        # ==================================================
 
         if (
             self.base
@@ -835,7 +1150,6 @@ class GridBuilder:
                 None,
             )
         ):
-
             logging.info(
                 "\n"
                 + "=" * 50
@@ -866,7 +1180,6 @@ class GridBuilder:
             ) in (
                 disponibilidade.items()
             ):
-
                 if not prof:
                     continue
 
@@ -880,18 +1193,13 @@ class GridBuilder:
                     .strip()
                 )
 
-                if (
-                    not prof_nome
-                ):
-
+                if not prof_nome:
                     continue
 
                 for slot_id in (
                     slots
                 ):
-
                     try:
-
                         dia, aula_str = (
                             str(
                                 slot_id
@@ -911,7 +1219,6 @@ class GridBuilder:
                         ValueError,
                         TypeError,
                     ):
-
                         logging.error(
                             f"❌ Slot de "
                             f"indisponibilidade "
@@ -922,48 +1229,14 @@ class GridBuilder:
 
                         continue
 
-                    # ----------------------------------
-                    # CHECAGEM DEFENSIVA
-                    # ----------------------------------
-                    #
-                    # Nesse ponto nenhuma atividade
-                    # deveria existir para o professor
-                    # porque:
-                    #
-                    # - TeacherAvailabilityConstraint
-                    #   bloqueia aulas;
-                    #
-                    # - CargaHorariaConstraint
-                    #   bloqueia A DEFINIR;
-                    #
-                    # - planejamento/alocações fixas
-                    #   também devem respeitar os
-                    #   bloqueios existentes.
-                    # ----------------------------------
-
-                    conflito = None
-
-                    for turma_existente in (
-                        grid.turmas()
-                    ):
-
-                        cel = grid.get(
-                            turma_existente,
-                            dia,
-                            aula,
+                    conflito = (
+                        self._buscar_conflito_professor(
+                            grid=grid,
+                            professor=prof_nome,
+                            dia=dia,
+                            aula=aula,
                         )
-
-                        if (
-                            cel
-                            and cel.professor
-                            == prof_nome
-                        ):
-
-                            conflito = (
-                                cel
-                            )
-
-                            break
+                    )
 
                     if conflito:
 
@@ -981,12 +1254,6 @@ class GridBuilder:
                             f"{conflito.bloco_id})."
                         )
 
-                        # Não sobrescreve a atividade.
-                        #
-                        # Assim conseguimos enxergar
-                        # no Excel o horário realmente
-                        # produzido e temos o erro
-                        # explícito no log.
                         continue
 
                     turma_virtual = (
@@ -995,7 +1262,6 @@ class GridBuilder:
                     )
 
                     try:
-
                         grid.set(
                             turma=turma_virtual,
                             dia=dia,
@@ -1027,7 +1293,6 @@ class GridBuilder:
                 total_conflitos
                 > 0
             ):
-
                 logging.error(
                     f"❌ Conflitos encontrados "
                     f"em slots indisponíveis: "

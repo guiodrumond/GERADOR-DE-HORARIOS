@@ -209,8 +209,69 @@ class Planejamento:
 
 @dataclass(frozen=True)
 class AtividadeAvulsa:
+    """
+    Atividade docente avulsa.
+
+    Pode funcionar de duas formas:
+
+    1. FIXA
+       Dia e aula_inicial preenchidos.
+       O horário é determinado pela planilha.
+
+    2. LIVRE
+       Dia e aula_inicial vazios.
+       O Solver escolhe onde posicionar a atividade.
+
+    O campo aulas representa a duração contínua
+    da atividade.
+
+    Exemplo:
+
+        aulas=2
+        dia="QUA"
+        aula_inicial=3
+
+    ocupa:
+
+        QUA_3
+        QUA_4
+    """
+
     professor: str
     atividade: str
-    dia: str
-    aula_inicial: int
-    aula_final: int
+    aulas: int
+    dia: Optional[str] = None
+    aula_inicial: Optional[int] = None
+
+    @property
+    def fixa(self) -> bool:
+        """
+        Retorna True quando a atividade possui
+        posição fixa definida na planilha.
+        """
+
+        return (
+            self.dia is not None
+            and self.aula_inicial is not None
+        )
+
+    @property
+    def aula_final(self) -> Optional[int]:
+        """
+        Calcula automaticamente a aula final
+        das atividades fixas.
+
+        Mantemos esta propriedade também para
+        facilitar a compatibilidade com partes
+        existentes do sistema que consultam
+        aula_final.
+        """
+
+        if not self.fixa:
+            return None
+
+        return (
+            int(self.aula_inicial)
+            + int(self.aulas)
+            - 1
+        )

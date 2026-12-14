@@ -198,6 +198,7 @@ def mapear_dias_pa_pv(base):
             base,
             reuniao_vars={},
             a_definir_vars={},
+            atividade_ocupacao_vars={},
         )._mapear_fantasmas()
 
     except Exception:
@@ -277,7 +278,7 @@ def diagnosticar_dias_travados(base):
             logging.warning(
                 f" ⚠️ {nome}, "
                 f"Max Dias: {max_dias}, "
-                f"Travados por PA/PV: "
+                f"Travados por PA/PV/avulsas fixas: "
                 f"{sorted(travados)}, "
                 f"Livres p/ aulas e reuniões: "
                 f"{livres}"
@@ -324,7 +325,7 @@ def diagnosticar_dias_usados(
         set
     )
 
-    dias_pa_pv = defaultdict(
+    dias_fixos = defaultdict(
         set
     )
 
@@ -434,7 +435,7 @@ def diagnosticar_dias_usados(
                 ] |= dias_ativos
 
     # ==================================================
-    # 3. PA/PV
+    # 3. PA/PV E ATIVIDADES AVULSAS FIXAS
     # ==================================================
 
     fantasmas = (
@@ -448,7 +449,7 @@ def diagnosticar_dias_usados(
         fantasmas.items()
     ):
 
-        dias_pa_pv[
+        dias_fixos[
             str(
                 prof
             )
@@ -512,7 +513,7 @@ def diagnosticar_dias_usados(
             set(),
         )
 
-        pa_pv = dias_pa_pv.get(
+        fixos = dias_fixos.get(
             prof,
             set(),
         )
@@ -520,7 +521,7 @@ def diagnosticar_dias_usados(
         total = (
             aulas
             | reunioes
-            | pa_pv
+            | fixos
         )
 
         if len(
@@ -536,7 +537,7 @@ def diagnosticar_dias_usados(
                 f"{sorted(total)}, "
                 f"Aulas: {sorted(aulas)}, "
                 f"Reuniões: {sorted(reunioes)}, "
-                f"PA/PV: {sorted(pa_pv)}"
+                f"Fixos: {sorted(fixos)}"
             )
 
     if estouros:
@@ -819,6 +820,11 @@ def main(
     # ==================================================
 
     reuniao_vars = {}
+
+    atividade_vars = {}
+    atividade_info = {}
+    atividade_ocupacao_vars = {}
+
     a_definir_vars = {}
 
     # ==================================================
@@ -847,16 +853,59 @@ def main(
     # ==================================================
     # ATIVIDADES AVULSAS
     # ==================================================
+    #
+    # IMPORTANTE:
+    #
+    # A constraint precisa ser executada DEPOIS do
+    # planejamento coletivo porque atividade livre
+    # precisa enxergar reuniao_vars.
+    #
+    # Ela produz:
+    #
+    # atividade_vars
+    # atividade_info
+    # atividade_ocupacao_vars
+    #
+    # que serão reutilizados pela CH, Max Dias e Grid.
+    # ==================================================
+
+    atividades_avulsas_constraint = None
 
     if ativa(
         "ATIVIDADES_AVULSAS"
     ):
 
-        AtividadesAvulsasConstraint(
-            model,
-            variables,
-            base,
-        ).build()
+        atividades_avulsas_constraint = (
+            AtividadesAvulsasConstraint(
+                model=model,
+                variables=variables,
+                base=base,
+                reuniao_vars=reuniao_vars,
+            )
+        )
+
+        atividades_avulsas_constraint.build()
+
+        atividade_vars = (
+            atividades_avulsas_constraint
+            .atividade_vars
+        )
+
+        atividade_info = (
+            atividades_avulsas_constraint
+            .atividade_info
+        )
+
+        atividade_ocupacao_vars = (
+            atividades_avulsas_constraint
+            .atividade_ocupacao_vars
+        )
+
+        logging.info(
+            f"🧩 Integração de atividades avulsas: "
+            f"{len(atividade_vars)} atividade(s) "
+            f"livre(s) com variáveis."
+        )
 
     # ==================================================
     # DISPONIBILIDADE
@@ -888,6 +937,11 @@ def main(
                 variables=variables,
                 base=base,
                 reuniao_vars=reuniao_vars,
+                atividade_vars=atividade_vars,
+                atividade_info=atividade_info,
+                atividade_ocupacao_vars=(
+                    atividade_ocupacao_vars
+                ),
             )
         )
 
@@ -910,11 +964,14 @@ def main(
 
         max_dias_constraint = (
             MaxDiasConstraint(
-                model,
-                variables,
-                base,
+                model=model,
+                variables=variables,
+                base=base,
                 reuniao_vars=reuniao_vars,
                 a_definir_vars=a_definir_vars,
+                atividade_ocupacao_vars=(
+                    atividade_ocupacao_vars
+                ),
                 flexivel=ativa(
                     "MAX_DIAS_FLEXIVEL"
                 ),
@@ -958,6 +1015,23 @@ def main(
 
     # ==================================================
     # OBJETIVO DE COMPACTAÇÃO DOS PROFESSORES
+    # ==================================================
+    #
+    # Nesta etapa, mantemos exatamente a interface
+    # existente deste objetivo.
+    #
+    # A atividade avulsa livre já respeita:
+    #
+    # - aulas;
+    # - planejamento coletivo;
+    # - disponibilidade;
+    # - PA/PV;
+    # - A DEFINIR;
+    # - Max Dias.
+    #
+    # Posteriormente podemos incluí-la também na função
+    # de compactação docente, se quisermos que o objetivo
+    # tente aproximá-la das demais atividades.
     # ==================================================
 
     if ativa(
@@ -1069,17 +1143,10 @@ def main(
     # 6. SOLUTION HINT
     # ==================================================
     #
-    # Nesta primeira versão:
+    # Continua usando somente posições dos
+    # blocos de aula.
     #
-    # - usa somente as posições dos blocos de aula;
-    # - não inclui A DEFINIR;
-    # - não inclui planejamentos coletivos;
-    # - não inclui variáveis auxiliares;
-    # - não congela nenhuma posição.
-    #
-    # O arquivo é carregado ANTES da execução.
-    # Após FEASIBLE/OPTIMAL, primeiro comparamos a
-    # aderência e só depois atualizamos o arquivo.
+    # Atividade avulsa livre ainda NÃO entra no hint.
     # ==================================================
 
     hint_manager = SolutionHintManager(
@@ -1098,8 +1165,6 @@ def main(
 
         if dados_hint_anterior:
 
-            # Aplicamos aqui diretamente para preservar
-            # os dados carregados para comparação posterior.
             blocos_aplicados = 0
             valores_sugeridos = 0
             ignorados = 0
@@ -1192,6 +1257,7 @@ def main(
         config[
             "MAX_TIME_SECONDS"
         ] = TEMPO_MAX_TESTE
+
 
     scheduler = Scheduler(
         model,
@@ -1308,6 +1374,116 @@ def main(
         )
 
     # ==================================================
+    # ATIVIDADES AVULSAS LIVRES
+    # DIAGNÓSTICO DA ESCOLHA
+    # ==================================================
+
+    if (
+        atividade_vars
+        and atividade_info
+    ):
+
+        logging.info("=" * 60)
+
+        logging.info(
+            "🧩 ATIVIDADES AVULSAS LIVRES "
+            "ESCOLHIDAS PELO SOLVER"
+        )
+
+        logging.info("=" * 60)
+
+        total_livres_escolhidas = 0
+
+        for (
+            indice,
+            slots_dict,
+        ) in (
+            atividade_vars.items()
+        ):
+
+            info = (
+                atividade_info.get(
+                    indice,
+                    {}
+                )
+            )
+
+            if info.get(
+                "fixa"
+            ):
+                continue
+
+            professor = (
+                info.get(
+                    "professor",
+                    "DESCONHECIDO",
+                )
+            )
+
+            atividade = (
+                info.get(
+                    "atividade",
+                    "ATIVIDADE",
+                )
+            )
+
+            tamanho = int(
+                info.get(
+                    "aulas",
+                    0,
+                )
+                or 0
+            )
+
+            escolhidos = []
+
+            for (
+                slot_id,
+                var,
+            ) in (
+                slots_dict.items()
+            ):
+
+                if solver.Value(
+                    var
+                ) == 1:
+
+                    escolhidos.append(
+                        slot_id
+                    )
+
+            if len(
+                escolhidos
+            ) == 1:
+
+                logging.info(
+                    f"🧩 {professor}: "
+                    f"'{atividade}', "
+                    f"{tamanho} aula(s), "
+                    f"início={escolhidos[0]}"
+                )
+
+                total_livres_escolhidas += 1
+
+            else:
+
+                logging.error(
+                    f"❌ {professor}: "
+                    f"'{atividade}' possui "
+                    f"{len(escolhidos)} "
+                    f"janelas escolhidas: "
+                    f"{escolhidos}"
+                )
+
+        logging.info(
+            f"✅ Atividades livres "
+            f"escolhidas: "
+            f"{total_livres_escolhidas}"
+        )
+
+        logging.info("=" * 60)
+
+    # ==================================================
     # EXCESSOS DE DIAS
     # ==================================================
 
@@ -1408,6 +1584,8 @@ def main(
         reuniao_vars=reuniao_vars,
         variables=variables,
         a_definir_vars=a_definir_vars,
+        atividade_vars=atividade_vars,
+        atividade_info=atividade_info,
     ).build()
 
     # ==================================================

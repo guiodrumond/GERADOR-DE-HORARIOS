@@ -14,77 +14,62 @@ class CargaHorariaConstraint:
             CH
             - AULAS
             - PA/PV
-            - ATIVIDADES AVULSAS
+            - ATIVIDADES AVULSAS FIXAS
+            - ATIVIDADES AVULSAS LIVRES
             - PLANEJAMENTO COLETIVO
 
     A carga horária contratual funciona como TETO.
 
     A DEFINIR:
-        - representa a parcela restante da CH;
-        - ocupa slots reais da grade;
-        - não pode ultrapassar A_DEFINIR_ALVO;
-        - não precisa ser integralmente alocado se não houver
-          espaço disponível no turno;
-        - não pode sobrepor aulas, PA/PV, atividades avulsas,
-          planejamento coletivo ou indisponibilidade.
+    - representa a parcela restante da CH;
+    - ocupa slots reais da grade;
+    - não pode ultrapassar A_DEFINIR_ALVO;
+    - não precisa ser integralmente alocado se não houver
+      espaço disponível no turno;
+    - não pode sobrepor:
+        aulas,
+        PA/PV,
+        atividades avulsas fixas,
+        atividades avulsas livres,
+        planejamento coletivo,
+        indisponibilidade.
 
-    PA/PV E ATIVIDADES AVULSAS:
-        - são ocupações fixas;
-        - consomem CH;
-        - bloqueiam o professor no slot;
-        - nenhuma aula pode se sobrepor;
-        - nenhum planejamento coletivo pode se sobrepor;
-        - nenhum A DEFINIR pode se sobrepor.
+    PA/PV E ATIVIDADES AVULSAS FIXAS:
+    - são ocupações fixas;
+    - consomem CH;
+    - bloqueiam diretamente os slots.
+
+    ATIVIDADES AVULSAS LIVRES:
+    - têm duração conhecida;
+    - portanto consomem CH independentemente do horário escolhido;
+    - possuem posição escolhida pelo Solver;
+    - bloqueiam A DEFINIR condicionalmente nos slots escolhidos.
+
+    PLANEJAMENTO COLETIVO:
+    - tem duração conhecida;
+    - consome CH;
+    - possui posição escolhida pelo Solver.
 
     INDISPONIBILIDADE:
-        - bloqueia o professor;
-        - impede A DEFINIR;
-        - NÃO consome CH.
-
-    Esta classe NÃO trata:
-        - planejamento individual;
-        - contraturno como variável explícita.
+    - bloqueia o professor;
+    - impede A DEFINIR;
+    - NÃO consome CH.
 
     TOTAL A DEFINIR:
-        Para evitar milhares de termos no objetivo, cada professor
-        recebe uma única IntVar:
 
-            total_adef_professor
-
-        com:
-
-            total_adef_professor
-            ==
-            sum(a_definir_vars[professor].values())
-
-        Essa variável poderá ser usada diretamente no objetivo.
+        total_adef_professor
+        ==
+        sum(a_definir_vars[professor].values())
 
     Saídas:
 
-        self.a_definir_vars = {
-            PROFESSOR: {
-                "SEG_1": BoolVar,
-                ...
-            }
-        }
+        self.a_definir_vars
 
-        self.a_definir_total_vars = {
-            PROFESSOR: IntVar
-        }
+        self.a_definir_total_vars
 
-        self.a_definir_alvo = {
-            PROFESSOR: int
-        }
+        self.a_definir_alvo
 
-        self.carga_base_por_professor = {
-            PROFESSOR: {
-                "ch": int,
-                "aulas": int,
-                "fixos": int,
-                "coletivos": int,
-                "adef_alvo": int
-            }
-        }
+        self.carga_base_por_professor
     """
 
     INVALIDOS = {
@@ -100,22 +85,46 @@ class CargaHorariaConstraint:
         variables,
         base,
         reuniao_vars=None,
+        atividade_vars=None,
+        atividade_info=None,
+        atividade_ocupacao_vars=None,
     ):
         self.model = model
         self.variables = variables
         self.base = base
 
         self.reuniao_vars = (
-            reuniao_vars or {}
+            reuniao_vars
+            or {}
         )
+
+        # ==================================================
+        # ATIVIDADES AVULSAS LIVRES
+        # ==================================================
+
+        self.atividade_vars = (
+            atividade_vars
+            or {}
+        )
+
+        self.atividade_info = (
+            atividade_info
+            or {}
+        )
+
+        self.atividade_ocupacao_vars = (
+            atividade_ocupacao_vars
+            or {}
+        )
+
+        # ==================================================
+        # SAÍDAS
+        # ==================================================
 
         self.a_definir_vars = {}
 
-        # Uma única IntVar por professor:
-        # soma de todos os A DEFINIR alocados.
         self.a_definir_total_vars = {}
 
-        # Teto de A DEFINIR calculado pela CH.
         self.a_definir_alvo = {}
 
         self.carga_base_por_professor = {}
@@ -251,6 +260,10 @@ class CargaHorariaConstraint:
     ):
         professores = set()
 
+        # ----------------------------------------------
+        # PROFESSOR DIRETO
+        # ----------------------------------------------
+
         prof_direto = self._norm(
             getattr(
                 bloco,
@@ -267,6 +280,10 @@ class CargaHorariaConstraint:
             professores.add(
                 prof_direto
             )
+
+        # ----------------------------------------------
+        # COMPONENTES
+        # ----------------------------------------------
 
         componentes = (
             getattr(
@@ -288,6 +305,10 @@ class CargaHorariaConstraint:
             componentes = [
                 componentes
             ]
+
+        # ----------------------------------------------
+        # TURMAS
+        # ----------------------------------------------
 
         for turma in str(
             bloco.turma
@@ -421,16 +442,23 @@ class CargaHorariaConstraint:
                 {},
             ).items():
 
-                dia, aula_inicio = (
-                    self._clean_slot(
-                        slot_inicio
+                try:
+                    dia, aula_inicio = (
+                        self._clean_slot(
+                            slot_inicio
+                        )
+                        .split("_")
                     )
-                    .split("_")
-                )
 
-                aula_inicio = int(
-                    aula_inicio
-                )
+                    aula_inicio = int(
+                        aula_inicio
+                    )
+
+                except (
+                    TypeError,
+                    ValueError,
+                ):
+                    continue
 
                 for offset in range(
                     tamanho
@@ -457,7 +485,7 @@ class CargaHorariaConstraint:
         return resultado
 
     # ==================================================
-    # PA / PV E ATIVIDADES AVULSAS
+    # PA / PV E ATIVIDADES AVULSAS FIXAS
     # ==================================================
 
     def _slots_fixos_por_professor(
@@ -468,35 +496,53 @@ class CargaHorariaConstraint:
 
         - são obrigatórios;
         - consomem CH;
+        - possuem posição fixa;
         - bloqueiam o professor.
 
         Inclui:
-            PA
-            PV
-            atividades avulsas
 
-        Usa set() para evitar dupla contagem.
+        PA
+        PV
+        atividades avulsas FIXAS
+
+        Atividades avulsas LIVRES não entram aqui,
+        pois sua posição ainda será decidida pelo Solver.
+
+        Usa set() para evitar dupla contagem de slots.
         """
 
         fixos = defaultdict(
             set
         )
 
-        # ----------------------------------------------
-        # ATIVIDADES AVULSAS
-        # ----------------------------------------------
+        # ==================================================
+        # ATIVIDADES AVULSAS FIXAS
+        # ==================================================
 
-        for atividade in getattr(
-            self.base,
-            "atividades_avulsas",
-            [],
-        ) or []:
-
+        for atividade in (
+            getattr(
+                self.base,
+                "atividades_avulsas",
+                [],
+            )
+            or []
+        ):
             professor = self._norm(
                 atividade.professor
             )
 
             if professor in self.INVALIDOS:
+                continue
+
+            # ------------------------------------------
+            # SOMENTE FIXAS
+            # ------------------------------------------
+
+            if not getattr(
+                atividade,
+                "fixa",
+                False,
+            ):
                 continue
 
             try:
@@ -506,9 +552,9 @@ class CargaHorariaConstraint:
                     )
                 )
 
-                aula_final = int(
+                tamanho = int(
                     float(
-                        atividade.aula_final
+                        atividade.aulas
                     )
                 )
 
@@ -517,6 +563,12 @@ class CargaHorariaConstraint:
                 ValueError,
             ):
                 continue
+
+            aula_final = (
+                aula_inicial
+                + tamanho
+                - 1
+            )
 
             for aula in range(
                 aula_inicial,
@@ -531,9 +583,9 @@ class CargaHorariaConstraint:
                     )
                 )
 
-        # ----------------------------------------------
+        # ==================================================
         # PA / PV
-        # ----------------------------------------------
+        # ==================================================
 
         projetos = defaultdict(
             dict
@@ -686,6 +738,318 @@ class CargaHorariaConstraint:
         return fixos
 
     # ==================================================
+    # CARGA DAS ATIVIDADES AVULSAS
+    # ==================================================
+
+    def _carga_avulsas_por_professor(
+        self,
+    ):
+        """
+        Retorna a duração TOTAL das atividades
+        avulsas de cada professor.
+
+        IMPORTANTE:
+
+        Inclui tanto:
+
+        - atividades fixas;
+        - atividades livres.
+
+        A atividade livre também consome CH porque
+        sua duração é obrigatória, mesmo que sua
+        posição ainda seja decisão do Solver.
+
+        Exemplo:
+
+            ADONIAS
+            ORIENTAÇÃO
+            Aulas = 2
+            Dia vazio
+            Aula_Inicial vazia
+
+        continua consumindo 2 períodos da CH.
+        """
+
+        carga = defaultdict(
+            int
+        )
+
+        for atividade in (
+            getattr(
+                self.base,
+                "atividades_avulsas",
+                [],
+            )
+            or []
+        ):
+            professor = self._norm(
+                getattr(
+                    atividade,
+                    "professor",
+                    None,
+                )
+            )
+
+            if professor in self.INVALIDOS:
+                continue
+
+            try:
+                tamanho = int(
+                    float(
+                        atividade.aulas
+                    )
+                )
+
+            except (
+                TypeError,
+                ValueError,
+            ):
+                continue
+
+            if tamanho <= 0:
+                continue
+
+            carga[
+                professor
+            ] += tamanho
+
+        return carga
+
+    # ==================================================
+    # CARGA PA/PV
+    # ==================================================
+
+    def _carga_pa_pv_por_professor(
+        self,
+    ):
+        """
+        Retorna apenas a carga de PA/PV.
+
+        A contagem é feita por slots fixos de PA/PV,
+        separadamente das atividades avulsas.
+
+        Isso evita usar o conjunto combinado
+        PA/PV + avulsas para calcular a CH obrigatória.
+        """
+
+        carga = defaultdict(
+            int
+        )
+
+        projetos = defaultdict(
+            dict
+        )
+
+        for restricao in (
+            self.base.restricoes
+        ):
+            regra = self._norm(
+                restricao.regra
+            )
+
+            if not (
+                regra.startswith(
+                    "PA_"
+                )
+                or regra.startswith(
+                    "PV_"
+                )
+            ):
+                continue
+
+            partes = regra.split(
+                "_"
+            )
+
+            if len(partes) < 3:
+                continue
+
+            tipo = partes[0]
+
+            ano = self._norm_ano(
+                partes[1]
+            )
+
+            propriedade = "_".join(
+                partes[2:]
+            )
+
+            projetos[
+                (
+                    ano,
+                    tipo,
+                )
+            ][
+                propriedade
+            ] = restricao.valor
+
+        slots_por_ano = defaultdict(
+            set
+        )
+
+        for (
+            ano_tipo,
+            props,
+        ) in projetos.items():
+
+            ano, _tipo = ano_tipo
+
+            dia = self._norm(
+                props.get(
+                    "DIA"
+                )
+            )
+
+            if not dia:
+                continue
+
+            try:
+                aula_inicial = int(
+                    float(
+                        props.get(
+                            "AULA_INICIAL"
+                        )
+                    )
+                )
+
+                aula_final = int(
+                    float(
+                        props.get(
+                            "AULA_FINAL"
+                        )
+                    )
+                )
+
+            except (
+                TypeError,
+                ValueError,
+            ):
+                continue
+
+            for aula in range(
+                aula_inicial,
+                aula_final + 1,
+            ):
+                slots_por_ano[
+                    ano
+                ].add(
+                    self._slot(
+                        dia,
+                        aula,
+                    )
+                )
+
+        for professor in (
+            self.base.professores
+        ):
+            nome = self._norm(
+                professor.nome
+            )
+
+            if nome in self.INVALIDOS:
+                continue
+
+            anos_atuacao = getattr(
+                professor,
+                "anos_atuacao",
+                None,
+            )
+
+            if anos_atuacao is None:
+                continue
+
+            slots_professor = set()
+
+            for ano in str(
+                anos_atuacao
+            ).split(","):
+
+                ano = self._norm_ano(
+                    ano
+                )
+
+                slots_professor |= (
+                    slots_por_ano.get(
+                        ano,
+                        set(),
+                    )
+                )
+
+            carga[
+                nome
+            ] = len(
+                slots_professor
+            )
+
+        return carga
+
+    # ==================================================
+    # ATIVIDADES AVULSAS LIVRES POR SLOT
+    # ==================================================
+
+    def _avulsas_livres_por_professor_slot(
+        self,
+    ):
+        """
+        Normaliza o mapa produzido pela
+        AtividadesAvulsasConstraint:
+
+        {
+            PROF: {
+                SLOT: [BoolVars]
+            }
+        }
+
+        Cada BoolVar indica que uma atividade livre
+        ocupará o slot caso determinada janela seja
+        escolhida.
+        """
+
+        resultado = defaultdict(
+            lambda: defaultdict(
+                list
+            )
+        )
+
+        for (
+            professor,
+            slots_dict,
+        ) in (
+            self.atividade_ocupacao_vars.items()
+        ):
+            nome = self._norm(
+                professor
+            )
+
+            if nome in self.INVALIDOS:
+                continue
+
+            for (
+                slot_id,
+                vars_ocupacao,
+            ) in slots_dict.items():
+
+                slot_limpo = (
+                    self._clean_slot(
+                        slot_id
+                    )
+                )
+
+                for var in (
+                    vars_ocupacao
+                    or []
+                ):
+                    resultado[
+                        nome
+                    ][
+                        slot_limpo
+                    ].append(
+                        var
+                    )
+
+        return resultado
+
+    # ==================================================
     # INDISPONIBILIDADE
     # ==================================================
 
@@ -749,7 +1113,9 @@ class CargaHorariaConstraint:
 
         {
             PROF: {
-                SLOT: [BoolVars de planejamento coletivo]
+                SLOT: [
+                    BoolVars de planejamento coletivo
+                ]
             }
         }
 
@@ -769,12 +1135,14 @@ class CargaHorariaConstraint:
         planos = {
             plan.nome: plan
             for plan
-            in getattr(
-                self.base,
-                "planejamentos",
-                [],
+            in (
+                getattr(
+                    self.base,
+                    "planejamentos",
+                    [],
+                )
+                or []
             )
-            or []
         }
 
         for (
@@ -844,12 +1212,14 @@ class CargaHorariaConstraint:
         planos = {
             plan.nome: plan
             for plan
-            in getattr(
-                self.base,
-                "planejamentos",
-                [],
+            in (
+                getattr(
+                    self.base,
+                    "planejamentos",
+                    [],
+                )
+                or []
             )
-            or []
         }
 
         for nome_plan in (
@@ -910,7 +1280,8 @@ class CargaHorariaConstraint:
         reunioes_por_slot,
     ):
         """
-        PA/PV e atividades avulsas são soberanos.
+        PA/PV e atividades avulsas FIXAS
+        são soberanos.
 
         Para cada slot fixo:
 
@@ -919,6 +1290,10 @@ class CargaHorariaConstraint:
 
         A DEFINIR é bloqueado na própria criação
         das variáveis.
+
+        Atividades avulsas LIVRES não entram aqui.
+        A posição delas é variável e o conflito
+        é modelado posteriormente com BoolOr.
         """
 
         for slot_fixo in (
@@ -980,8 +1355,18 @@ class CargaHorariaConstraint:
             self._aulas_por_professor_slot()
         )
 
-        fixos = (
+        # PA/PV + avulsas FIXAS por posição.
+        slots_fixos = (
             self._slots_fixos_por_professor()
+        )
+
+        # Cargas separadas para a conta da CH.
+        carga_pa_pv = (
+            self._carga_pa_pv_por_professor()
+        )
+
+        carga_avulsas = (
+            self._carga_avulsas_por_professor()
         )
 
         indisponiveis = (
@@ -996,9 +1381,15 @@ class CargaHorariaConstraint:
             self._carga_reunioes_por_professor()
         )
 
+        avulsas_livres_por_slot = (
+            self._avulsas_livres_por_professor_slot()
+        )
+
         professores_aplicados = 0
 
         total_slots_fixos_bloqueados = 0
+
+        total_conflitos_adef_avulsa = 0
 
         for professor in (
             self.base.professores
@@ -1045,15 +1436,18 @@ class CargaHorariaConstraint:
                 )
             )
 
-            slots_fixos = (
-                fixos.get(
+            carga_fixa_pa_pv = (
+                carga_pa_pv.get(
                     nome,
-                    set(),
+                    0,
                 )
             )
 
-            carga_fixa_extra = len(
-                slots_fixos
+            carga_atividades = (
+                carga_avulsas.get(
+                    nome,
+                    0,
+                )
             )
 
             carga_coletivos = (
@@ -1065,7 +1459,8 @@ class CargaHorariaConstraint:
 
             carga_obrigatoria = (
                 carga_fixa_aulas
-                + carga_fixa_extra
+                + carga_fixa_pa_pv
+                + carga_atividades
                 + carga_coletivos
             )
 
@@ -1088,10 +1483,18 @@ class CargaHorariaConstraint:
             ] = {
                 "ch": ch_total,
                 "aulas": carga_fixa_aulas,
-                "fixos": carga_fixa_extra,
+                "pa_pv": carga_fixa_pa_pv,
+                "avulsas": carga_atividades,
                 "coletivos": carga_coletivos,
                 "adef_alvo": adef_alvo,
             }
+
+            fixos_professor = (
+                slots_fixos.get(
+                    nome,
+                    set(),
+                )
+            )
 
             slots_indisponiveis = (
                 indisponiveis.get(
@@ -1101,19 +1504,20 @@ class CargaHorariaConstraint:
             )
 
             # ==========================================
-            # BLOQUEIO RÍGIDO DE PA/PV/AVULSAS
+            # BLOQUEIO RÍGIDO
+            # PA/PV E AVULSAS FIXAS
             # ==========================================
 
             self._bloquear_slots_fixos(
                 nome=nome,
-                slots_fixos=slots_fixos,
+                slots_fixos=fixos_professor,
                 aulas_por_slot=aulas_por_slot,
                 reunioes_por_slot=reunioes_por_slot,
             )
 
             total_slots_fixos_bloqueados += (
                 len(
-                    slots_fixos
+                    fixos_professor
                 )
             )
 
@@ -1125,7 +1529,8 @@ class CargaHorariaConstraint:
                 f"CH_DIAG {nome}: "
                 f"CH={ch_total}, "
                 f"Aulas={carga_fixa_aulas}, "
-                f"PA/PV+Avulsas={carga_fixa_extra}, "
+                f"PA/PV={carga_fixa_pa_pv}, "
+                f"Avulsas={carga_atividades}, "
                 f"PlanColetivo={carga_coletivos}, "
                 f"ADEF_Alvo={adef_alvo}, "
                 f"Indisponiveis="
@@ -1157,13 +1562,13 @@ class CargaHorariaConstraint:
                     slot_id
                 ] = var_adef
 
-                # --------------------------------------
-                # BLOQUEIOS FIXOS E INDISPONIBILIDADE
-                # --------------------------------------
+                # ======================================
+                # FIXOS E INDISPONIBILIDADE
+                # ======================================
 
                 if (
                     slot_id
-                    in slots_fixos
+                    in fixos_professor
                     or slot_id
                     in slots_indisponiveis
                 ):
@@ -1173,9 +1578,9 @@ class CargaHorariaConstraint:
 
                     continue
 
-                # --------------------------------------
+                # ======================================
                 # NÃO SOBREPÕE AULA
-                # --------------------------------------
+                # ======================================
 
                 for var_aula in (
                     aulas_por_slot[
@@ -1192,9 +1597,9 @@ class CargaHorariaConstraint:
                         ]
                     )
 
-                # --------------------------------------
+                # ======================================
                 # NÃO SOBREPÕE PLAN COLETIVO
-                # --------------------------------------
+                # ======================================
 
                 for var_reuniao in (
                     reunioes_por_slot[
@@ -1211,32 +1616,48 @@ class CargaHorariaConstraint:
                         ]
                     )
 
+                # ======================================
+                # NÃO SOBREPÕE ATIVIDADE AVULSA LIVRE
+                # ======================================
+                #
+                # atividade_ocupacao_vars já projeta
+                # cada janela para todos os slots
+                # efetivamente ocupados por ela.
+                #
+                # Portanto:
+                #
+                # ADEF(slot) = 1
+                # e
+                # AVULSA(slot) = 1
+                #
+                # são incompatíveis.
+                # ======================================
+
+                vars_avulsa = list(
+                    dict.fromkeys(
+                        avulsas_livres_por_slot[
+                            nome
+                        ].get(
+                            slot_id,
+                            [],
+                        )
+                    )
+                )
+
+                for var_avulsa in (
+                    vars_avulsa
+                ):
+                    self.model.AddBoolOr(
+                        [
+                            var_adef.Not(),
+                            var_avulsa.Not(),
+                        ]
+                    )
+
+                    total_conflitos_adef_avulsa += 1
+
             # ==========================================
             # TOTAL AGREGADO DE A DEFINIR
-            # ==========================================
-            #
-            # Em vez de colocar 30 BoolVars deste
-            # professor separadamente no objetivo,
-            # criamos uma única IntVar representando
-            # quantos A DEFINIR foram efetivamente
-            # alocados.
-            #
-            # Domínio:
-            #
-            #     0 .. ADEF_ALVO
-            #
-            # Equação:
-            #
-            #     total_adef
-            #     =
-            #     soma das BoolVars ADEF
-            #
-            # Como o domínio já termina em adef_alvo,
-            # o antigo:
-            #
-            #     sum(ADEF) <= adef_alvo
-            #
-            # torna-se desnecessário.
             # ==========================================
 
             total_adef = (
@@ -1263,6 +1684,10 @@ class CargaHorariaConstraint:
 
             professores_aplicados += 1
 
+        # ==================================================
+        # RESUMO
+        # ==================================================
+
         logging.info(
             f"✅ A DEFINIR flexível aplicado a "
             f"{professores_aplicados} professores."
@@ -1277,6 +1702,12 @@ class CargaHorariaConstraint:
             f"🔒 Slots fixos de PA/PV/avulsas "
             f"bloqueados contra outras atividades: "
             f"{total_slots_fixos_bloqueados}"
+        )
+
+        logging.info(
+            f"🧩 Conflitos A DEFINIR x "
+            f"atividade avulsa livre: "
+            f"{total_conflitos_adef_avulsa}"
         )
 
         return professores_aplicados

@@ -4,7 +4,12 @@ from collections import defaultdict
 
 class MaxDiasConstraint:
 
-    INVALIDOS = {"", "NONE", "NAN", "A DEFINIR"}
+    INVALIDOS = {
+        "",
+        "NONE",
+        "NAN",
+        "A DEFINIR",
+    }
 
     def __init__(
         self,
@@ -14,37 +19,71 @@ class MaxDiasConstraint:
         reuniao_vars=None,
         plan_ind_vars=None,
         a_definir_vars=None,
+        atividade_ocupacao_vars=None,
         flexivel=False,
     ):
-
         self.model = model
         self.variables = variables
         self.base = base
-        self.reuniao_vars = reuniao_vars or {}
-        self.plan_ind_vars = plan_ind_vars or {}
 
-        # A DEFINIR agora é uma ocupação real criada
-        # pela CargaHorariaConstraint.
-        #
-        # Estrutura esperada:
+        self.reuniao_vars = (
+            reuniao_vars
+            or {}
+        )
+
+        self.plan_ind_vars = (
+            plan_ind_vars
+            or {}
+        )
+
+        # ==================================================
+        # A DEFINIR
+        # ==================================================
         #
         # {
         #     "ADONIAS": {
         #         "SEG_1": BoolVar,
-        #         "SEG_2": BoolVar,
         #         ...
         #     }
         # }
-        self.a_definir_vars = a_definir_vars or {}
+        # ==================================================
+
+        self.a_definir_vars = (
+            a_definir_vars
+            or {}
+        )
+
+        # ==================================================
+        # ATIVIDADES AVULSAS LIVRES
+        # ==================================================
+        #
+        # Estrutura produzida por
+        # AtividadesAvulsasConstraint:
+        #
+        # {
+        #     "ADONIAS": {
+        #         "SEG_1": [BoolVar, ...],
+        #         "SEG_2": [BoolVar, ...],
+        #         ...
+        #     }
+        # }
+        #
+        # Cada BoolVar representa uma janela de
+        # atividade livre que, se selecionada,
+        # ocupa aquele slot.
+        # ==================================================
+
+        self.atividade_ocupacao_vars = (
+            atividade_ocupacao_vars
+            or {}
+        )
 
         self.flexivel = flexivel
 
-        # prof -> {
-        #     "var",
-        #     "max_dias",
-        #     "dias_vars",
-        #     "dias_fixos"
-        # }
+        # ==================================================
+        # RELATÓRIO DO MODO FLEXÍVEL
+        # ==================================================
+
         self.excessos = {}
 
     # ==================================================
@@ -55,22 +94,22 @@ class MaxDiasConstraint:
         self,
         valor,
     ):
-
         return (
             ""
             if valor is None
-            else str(valor).strip().upper()
+            else str(
+                valor
+            ).strip().upper()
         )
 
     def _clean_slot(
         self,
         slot_str,
     ):
-
         try:
-
-            if "_" in str(slot_str):
-
+            if "_" in str(
+                slot_str
+            ):
                 d, a = str(
                     slot_str
                 ).split("_")
@@ -84,7 +123,9 @@ class MaxDiasConstraint:
             pass
 
         return (
-            str(slot_str)
+            str(
+                slot_str
+            )
             .strip()
             .upper()
         )
@@ -92,19 +133,16 @@ class MaxDiasConstraint:
     def _dias(
         self,
     ):
-
         dias = []
 
         for slot in (
             self.base.slots
         ):
-
             dia = self._norm(
                 slot.dia
             )
 
             if dia not in dias:
-
                 dias.append(
                     dia
                 )
@@ -112,23 +150,38 @@ class MaxDiasConstraint:
         return dias
 
     # ==================================================
-    # PA / PV E ATIVIDADES AVULSAS
+    # PA / PV E ATIVIDADES AVULSAS FIXAS
     # DIAS FIXOS
     # ==================================================
 
     def _mapear_fantasmas(
         self,
     ):
+        """
+        Retorna dias obrigatórios por professor.
+
+        Inclui:
+
+        - PA;
+        - PV;
+        - atividades avulsas FIXAS.
+
+        Não inclui atividades avulsas LIVRES,
+        porque o dia delas será escolhido pelo Solver.
+        """
 
         fantasmas = {
-            self._norm(p.nome): set()
-            for p in self.base.professores
+            self._norm(
+                p.nome
+            ): set()
+            for p
+            in self.base.professores
             if p.nome
         }
 
-        # ----------------------------------------------
-        # ATIVIDADES AVULSAS
-        # ----------------------------------------------
+        # ==================================================
+        # ATIVIDADES AVULSAS FIXAS
+        # ==================================================
 
         for ativ in (
             getattr(
@@ -138,37 +191,56 @@ class MaxDiasConstraint:
             )
             or []
         ):
-
             p_nome = self._norm(
                 ativ.professor
             )
 
-            if p_nome in fantasmas:
+            if (
+                p_nome
+                not in fantasmas
+            ):
+                continue
 
-                fantasmas[
-                    p_nome
-                ].add(
-                    self._norm(
-                        ativ.dia
-                    )
-                )
+            # Atividade livre não tem dia fixo.
+            if not getattr(
+                ativ,
+                "fixa",
+                False,
+            ):
+                continue
 
-        # ----------------------------------------------
+            dia = self._norm(
+                ativ.dia
+            )
+
+            if not dia:
+                continue
+
+            fantasmas[
+                p_nome
+            ].add(
+                dia
+            )
+
+        # ==================================================
         # PA / PV
-        # ----------------------------------------------
-
+        # ==================================================
+        #
         # Chave:
         #
         # (ano, tipo)
         #
         # Assim PA e PV do mesmo ano
         # não se sobrescrevem.
-        projetos = defaultdict(dict)
+        # ==================================================
+
+        projetos = defaultdict(
+            dict
+        )
 
         for rest in (
             self.base.restricoes
         ):
-
             regra = self._norm(
                 rest.regra
             )
@@ -187,14 +259,18 @@ class MaxDiasConstraint:
                 "_"
             )
 
-            if len(partes) < 3:
+            if len(
+                partes
+            ) < 3:
                 continue
 
             tipo = partes[0]
 
             ano = (
                 partes[1][:-2]
-                if partes[1].endswith(".0")
+                if partes[1].endswith(
+                    ".0"
+                )
                 else partes[1]
             )
 
@@ -211,7 +287,9 @@ class MaxDiasConstraint:
                 prop
             ] = rest.valor
 
-        dias_por_ano = defaultdict(set)
+        dias_por_ano = defaultdict(
+            set
+        )
 
         for (
             ano_tipo,
@@ -227,7 +305,6 @@ class MaxDiasConstraint:
             )
 
             if dia:
-
                 dias_por_ano[
                     ano
                 ].add(
@@ -237,13 +314,13 @@ class MaxDiasConstraint:
         for prof in (
             self.base.professores
         ):
-
             p_nome = self._norm(
                 prof.nome
             )
 
             if (
-                p_nome not in fantasmas
+                p_nome
+                not in fantasmas
                 or not prof.anos_atuacao
             ):
                 continue
@@ -256,7 +333,9 @@ class MaxDiasConstraint:
 
                 ano = (
                     ano[:-2]
-                    if ano.endswith(".0")
+                    if ano.endswith(
+                        ".0"
+                    )
                     else ano
                 )
 
@@ -278,13 +357,13 @@ class MaxDiasConstraint:
     def _mapa_professores(
         self,
     ):
-
-        mapa = defaultdict(set)
+        mapa = defaultdict(
+            set
+        )
 
         for atr in (
             self.base.atribuicoes
         ):
-
             prof = self._norm(
                 atr.professor
             )
@@ -312,8 +391,11 @@ class MaxDiasConstraint:
         bloco,
         mapa,
     ):
-
         profs = set()
+
+        # ----------------------------------------------
+        # PROFESSOR DIRETO
+        # ----------------------------------------------
 
         prof_direto = self._norm(
             getattr(
@@ -328,10 +410,13 @@ class MaxDiasConstraint:
             and prof_direto
             not in self.INVALIDOS
         ):
-
             profs.add(
                 prof_direto
             )
+
+        # ----------------------------------------------
+        # COMPONENTES
+        # ----------------------------------------------
 
         componentes = (
             getattr(
@@ -350,17 +435,21 @@ class MaxDiasConstraint:
                 set,
             ),
         ):
-
             componentes = [
                 componentes
             ]
+
+        # ----------------------------------------------
+        # TURMAS
+        # ----------------------------------------------
 
         for turma in str(
             bloco.turma
         ).split("+"):
 
-            for comp in componentes:
-
+            for comp in (
+                componentes
+            ):
                 profs |= mapa.get(
                     (
                         self._norm(
@@ -382,30 +471,35 @@ class MaxDiasConstraint:
     def _reunioes_por_prof(
         self,
     ):
-
-        resultado = defaultdict(list)
+        resultado = defaultdict(
+            list
+        )
 
         if not self.reuniao_vars:
             return resultado
 
         try:
-
             from src.domain.matchers import (
                 PlanejamentoMatcher,
             )
 
-            matcher = PlanejamentoMatcher(
-                self.base
+            matcher = (
+                PlanejamentoMatcher(
+                    self.base
+                )
             )
 
             planos = {
                 p.nome: p
-                for p in getattr(
-                    self.base,
-                    "planejamentos",
-                    [],
+                for p
+                in (
+                    getattr(
+                        self.base,
+                        "planejamentos",
+                        [],
+                    )
+                    or []
                 )
-                or []
             }
 
             for (
@@ -421,14 +515,22 @@ class MaxDiasConstraint:
                     continue
 
                 convocados = {
-                    self._norm(p)
-                    for p in matcher.filtrar_professores(
+                    self._norm(
+                        p
+                    )
+                    for p
+                    in matcher.filtrar_professores(
                         plan
                     )
+                    if self._norm(
+                        p
+                    )
+                    not in self.INVALIDOS
                 }
 
-                for p_nome in convocados:
-
+                for p_nome in (
+                    convocados
+                ):
                     for (
                         raw_slot,
                         var_plan,
@@ -448,9 +550,89 @@ class MaxDiasConstraint:
         except Exception as e:
 
             logging.error(
-                "Erro ao mapear planejamento "
-                f"coletivo no Max Dias: {e}"
+                "Erro ao mapear "
+                "planejamento coletivo "
+                f"no Max Dias: {e}"
             )
+
+        return resultado
+
+    # ==================================================
+    # ATIVIDADES AVULSAS LIVRES POR PROFESSOR
+    # ==================================================
+
+    def _avulsas_livres_por_prof(
+        self,
+    ):
+        """
+        Converte:
+
+        atividade_ocupacao_vars
+
+        em:
+
+        {
+            PROFESSOR: [
+                ("SEG_1", BoolVar),
+                ("SEG_2", BoolVar),
+                ...
+            ]
+        }
+
+        Importante:
+
+        A mesma BoolVar pode aparecer em mais
+        de um slot quando a atividade possui
+        duração > 1.
+
+        Isso é correto para Max Dias porque
+        posteriormente todas as ocupações do
+        mesmo dia alimentam uma única variável
+        dia_ativo.
+        """
+
+        resultado = defaultdict(
+            list
+        )
+
+        for (
+            professor,
+            slots_dict,
+        ) in (
+            self
+            .atividade_ocupacao_vars
+            .items()
+        ):
+            p_nome = self._norm(
+                professor
+            )
+
+            if p_nome in self.INVALIDOS:
+                continue
+
+            for (
+                raw_slot,
+                vars_ocupacao,
+            ) in slots_dict.items():
+
+                slot_id = (
+                    self._clean_slot(
+                        raw_slot
+                    )
+                )
+
+                for var in (
+                    vars_ocupacao
+                    or []
+                ):
+                    resultado[
+                        p_nome
+                    ].append(
+                        (
+                            slot_id,
+                            var,
+                        )
+                    )
 
         return resultado
 
@@ -461,7 +643,6 @@ class MaxDiasConstraint:
     def build(
         self,
     ):
-
         modo = (
             "FLEXÍVEL (penalidade)"
             if self.flexivel
@@ -487,9 +668,13 @@ class MaxDiasConstraint:
             self._reunioes_por_prof()
         )
 
-        # ----------------------------------------------
+        avulsas_livres = (
+            self._avulsas_livres_por_prof()
+        )
+
+        # ==================================================
         # BLOCOS POR PROFESSOR
-        # ----------------------------------------------
+        # ==================================================
 
         blocos_por_prof = defaultdict(
             list
@@ -498,14 +683,12 @@ class MaxDiasConstraint:
         for bloco in (
             self.base.blocos
         ):
-
             for prof in (
                 self._profs_do_bloco(
                     bloco,
                     mapa,
                 )
             ):
-
                 blocos_por_prof[
                     prof
                 ].append(
@@ -514,10 +697,15 @@ class MaxDiasConstraint:
 
         aplicados = 0
 
+        professores_com_avulsa_livre = 0
+
+        # ==================================================
+        # PROFESSORES
+        # ==================================================
+
         for prof in (
             self.base.professores
         ):
-
             if not prof.nome:
                 continue
 
@@ -526,7 +714,6 @@ class MaxDiasConstraint:
             )
 
             try:
-
                 max_dias = int(
                     float(
                         prof.max_dias
@@ -537,19 +724,21 @@ class MaxDiasConstraint:
                 TypeError,
                 ValueError,
             ):
-
                 continue
 
-            # Se o Max Dias já é igual ou maior
-            # que a quantidade de dias da grade,
-            # não há restrição útil a criar.
+            # ------------------------------------------
+            # SEM RESTRIÇÃO ÚTIL
+            # ------------------------------------------
+
             if max_dias >= len(
                 dias
             ):
                 continue
 
             atividades_por_dia = (
-                defaultdict(list)
+                defaultdict(
+                    list
+                )
             )
 
             # ==========================================
@@ -562,7 +751,6 @@ class MaxDiasConstraint:
                     [],
                 )
             ):
-
                 for (
                     slot_id,
                     var_bloco,
@@ -595,7 +783,6 @@ class MaxDiasConstraint:
                 p_nome,
                 [],
             ):
-
                 dia = (
                     slot_id.split(
                         "_"
@@ -646,16 +833,7 @@ class MaxDiasConstraint:
             # 4. A DEFINIR
             # ==========================================
             #
-            # A DEFINIR passa a ser ocupação real
-            # da jornada.
-            #
-            # Portanto:
-            #
-            # - se houver somente A DEFINIR num dia,
-            #   esse dia conta como trabalhado;
-            #
-            # - se houver aula + A DEFINIR no mesmo
-            #   dia, o dia continua contando apenas 1.
+            # A DEFINIR é ocupação real da jornada.
             # ==========================================
 
             a_definir = (
@@ -689,7 +867,81 @@ class MaxDiasConstraint:
                 )
 
             # ==========================================
-            # 5. DIAS TRABALHADOS
+            # 5. ATIVIDADES AVULSAS LIVRES
+            # ==========================================
+            #
+            # Uma atividade livre deve contar no dia
+            # que o Solver escolher.
+            #
+            # Exemplo:
+            #
+            # ORIENTAÇÃO = 2 aulas
+            #
+            # se a janela QUA_3 for escolhida,
+            # a mesma BoolVar aparecerá em:
+            #
+            # QUA_3
+            # QUA_4
+            #
+            # Ambas pertencem à QUA, então QUA conta
+            # como apenas um dia trabalhado.
+            # ==========================================
+
+            avulsas_professor = (
+                avulsas_livres.get(
+                    p_nome,
+                    [],
+                )
+            )
+
+            if avulsas_professor:
+                professores_com_avulsa_livre += 1
+
+            for (
+                slot_id,
+                var_avulsa,
+            ) in avulsas_professor:
+
+                dia = (
+                    self._clean_slot(
+                        slot_id
+                    )
+                    .split("_")[0]
+                )
+
+                atividades_por_dia[
+                    dia
+                ].append(
+                    var_avulsa
+                )
+
+            # ==========================================
+            # LIMPEZA DE VARIÁVEIS REPETIDAS
+            # ==========================================
+            #
+            # Para uma atividade livre de 2 aulas,
+            # a mesma BoolVar pode entrar duas vezes
+            # no mesmo dia.
+            #
+            # AddMaxEquality não precisa receber
+            # a mesma referência repetidamente.
+            # ==========================================
+
+            for dia in list(
+                atividades_por_dia.keys()
+            ):
+                atividades_por_dia[
+                    dia
+                ] = list(
+                    dict.fromkeys(
+                        atividades_por_dia[
+                            dia
+                        ]
+                    )
+                )
+
+            # ==========================================
+            # 6. DIAS TRABALHADOS
             # ==========================================
 
             dias_trabalhados = []
@@ -698,10 +950,18 @@ class MaxDiasConstraint:
 
             dias_fixos = []
 
-            for dia in dias:
+            for dia in (
+                dias
+            ):
+                # --------------------------------------
+                # PA/PV E AVULSAS FIXAS
+                # --------------------------------------
+                #
+                # Estes dias estão obrigatoriamente
+                # ativos, independentemente das
+                # decisões do Solver.
+                # --------------------------------------
 
-                # PA/PV e atividades avulsas
-                # continuam sendo dias fixos.
                 if (
                     dia
                     in fantasmas.get(
@@ -709,7 +969,6 @@ class MaxDiasConstraint:
                         set(),
                     )
                 ):
-
                     dias_trabalhados.append(
                         1
                     )
@@ -720,14 +979,20 @@ class MaxDiasConstraint:
 
                     continue
 
-                ativ = (
-                    atividades_por_dia.get(
-                        dia
+                # --------------------------------------
+                # OCUPAÇÕES VARIÁVEIS
+                # --------------------------------------
+
+                ativ = list(
+                    dict.fromkeys(
+                        atividades_por_dia.get(
+                            dia,
+                            []
+                        )
                     )
                 )
 
                 if ativ:
-
                     dia_ativo = (
                         self.model.NewBoolVar(
                             f"dia_ativo_"
@@ -753,7 +1018,7 @@ class MaxDiasConstraint:
                 continue
 
             # ==========================================
-            # 6. FLEXÍVEL OU RÍGIDO
+            # 7. FLEXÍVEL OU RÍGIDO
             # ==========================================
 
             if self.flexivel:
@@ -761,7 +1026,9 @@ class MaxDiasConstraint:
                 excesso = (
                     self.model.NewIntVar(
                         0,
-                        len(dias),
+                        len(
+                            dias
+                        ),
                         f"excesso_dias_"
                         f"{p_nome}",
                     )
@@ -798,13 +1065,26 @@ class MaxDiasConstraint:
             logging.debug(
                 f" 👤 {p_nome} | "
                 f"Max Dias: {max_dias} | "
-                f"Dias fixos (PA/PV): "
+                f"Dias fixos "
+                f"(PA/PV/avulsas fixas): "
                 f"{dias_fixos}"
             )
 
+        # ==================================================
+        # RESUMO
+        # ==================================================
+
         logging.info(
             " Professores com limite "
-            f"de dias aplicado: {aplicados}"
+            f"de dias aplicado: "
+            f"{aplicados}"
+        )
+
+        logging.info(
+            "🧩 Professores com "
+            "atividade avulsa livre "
+            "considerada no Max Dias: "
+            f"{professores_com_avulsa_livre}"
         )
 
         return aplicados
@@ -818,7 +1098,6 @@ class MaxDiasConstraint:
         self,
         solver,
     ):
-
         logging.info(
             "=" * 60
         )
@@ -840,9 +1119,10 @@ class MaxDiasConstraint:
         ) in sorted(
             self.excessos.items()
         ):
-
             valor = solver.Value(
-                info["var"]
+                info[
+                    "var"
+                ]
             )
 
             if valor <= 0:
@@ -880,7 +1160,8 @@ class MaxDiasConstraint:
                 f"{len(usados)} "
                 f"{usados} | "
                 f"Excesso: {valor} | "
-                f"Fixos (PA/PV): "
+                f"Fixos "
+                f"(PA/PV/avulsas fixas): "
                 f"{info['dias_fixos']}"
             )
 
@@ -889,7 +1170,8 @@ class MaxDiasConstraint:
             logging.warning(
                 " Professores acima "
                 f"do limite: {total} "
-                f"de {len(self.excessos)}"
+                f"de "
+                f"{len(self.excessos)}"
             )
 
         else:
